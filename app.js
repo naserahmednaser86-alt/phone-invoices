@@ -3,7 +3,7 @@
 'use strict';
 const C = PhoneCore, $ = s => document.querySelector(s), app = $('#app');
 const OCR_CACHE = 'vegflow-phone-ocr-7.0.0';
-const VERSION = 3; // مع رقم APP في sw.js
+const VERSION = 4; // مع رقم APP في sw.js
 let fresh = false, atHome = false;
 const OCR_FILES = ['ocr/tesseract.min.js', 'ocr/worker.min.js', 'ocr/tesseract-core-simd-lstm.wasm.js', 'ocr/ara.traineddata.gz', 'ocr/eng.traineddata.gz'];
 let setup = null, docs = [], doc = null, rawText = '', saveTimer = 0;
@@ -51,7 +51,7 @@ function toast(t, ms = 3200) {
 }
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 const kindText = k => k === 'sale' ? 'بيع' : 'شراء';
-const lists = () => setup || { Items: [], Customers: [], Suppliers: [] };
+const lists = () => ({ Items: [], Customers: [], Suppliers: [], Couriers: [], ...setup }); // ملف قوائم أقدم: بلا مستلمين
 const arrived = d => !!(setup && setup.Imported && setup.Imported.includes(d.Id));
 const waiting = d => !arrived(d) && (!d.SentAt || d.UpdatedAt > d.SentAt);
 const field = (label, input) => h('div', null, h('label', null, label), input);
@@ -117,7 +117,7 @@ function card(d) {
   const tag = arrived(d) ? ['tag', 'وصلت البرنامج ✓'] : p.length ? ['tag warn', 'ناقصة: ' + p[0]] : waiting(d) ? ['tag', 'جاهزة للإرسال'] : ['tag', 'أُرسلت'];
   return h('button', { class: 'card doc', onclick: () => edit(d) },
     h('div', { class: 'row' }, h('b', null, d.Party || (d.Kind === 'sale' ? 'بلا مطعم' : 'بلا مورد')), h('b', { class: 'num' }, C.fmt(C.sum(d)))),
-    h('div', { class: 'row soft' }, h('span', null, kindText(d.Kind) + ' • ', h('span', { class: 'num' }, d.Date), d.Number ? [' • رقم ', h('span', { class: 'num' }, d.Number)] : null, C.paid(d) > 0 ? (C.paid(d) >= C.sum(d) ? ' • مدفوعة' : [' • دُفع ', h('span', { class: 'num' }, C.fmt(C.paid(d)))]) : null), h('span', { class: tag[0] }, tag[1])));
+    h('div', { class: 'row soft' }, h('span', null, kindText(d.Kind) + ' • ', h('span', { class: 'num' }, d.Date), d.Number ? [' • رقم ', h('span', { class: 'num' }, d.Number)] : null, C.paid(d) > 0 ? (C.paid(d) >= C.sum(d) ? ' • مدفوعة' : [' • دُفع ', h('span', { class: 'num' }, C.fmt(C.paid(d)))]) : null, C.held(d) && d.Holder ? ' مع ' + d.Holder : null), h('span', { class: tag[0] }, tag[1])));
 }
 function home() {
   if (fresh) { location.reload(); return; }
@@ -140,7 +140,7 @@ function home() {
 }
 function create(kind) {
   const now = new Date().toISOString();
-  edit({ Id: crypto.randomUUID(), Kind: kind, Date: today(), DateSet: false, Number: '', Party: '', PartyId: null, Branch: '', PaidFrom: 1, Pay: '', PaidPart: 0, PaidInto: 1, Notes: '', WrittenTotal: 0, Lines: [], PhotoKeys: [], CreatedAt: now, UpdatedAt: now, SentAt: null });
+  edit({ Id: crypto.randomUUID(), Kind: kind, Date: today(), DateSet: false, Number: '', Party: '', PartyId: null, Branch: '', PaidFrom: 1, Pay: '', PaidPart: 0, PaidInto: 0, Holder: '', HolderId: null, Notes: '', WrittenTotal: 0, Lines: [], PhotoKeys: [], CreatedAt: now, UpdatedAt: now, SentAt: null });
 }
 
 // ------------------------------------------------------------------ الفاتورة
@@ -215,13 +215,46 @@ function refreshTotals() {
   const diff = C.mismatch(doc), t = C.twin(doc, docs), p = C.problems(doc);
   box.replaceChildren(h('div', { class: 'row' }, h('b', null, 'مجموع الأصناف'), h('b', { class: 'num' }, C.fmt(C.sum(doc)))));
   if (diff) box.append(h('div', { class: 'warn' }, `المجموع ${diff > 0 ? 'أكبر' : 'أقل'} من إجمالي الورقة بـ ${C.fmt(Math.abs(diff))}. راجع الأصناف.`));
-  if (C.paid(doc) > 0) box.append(h('div', { class: 'row soft' }, h('span', null, 'المدفوع'), h('span', { class: 'num' }, C.fmt(C.paid(doc)))), h('div', { class: 'row soft' }, h('span', null, 'الباقي على المطعم'), h('span', { class: 'num' }, C.fmt(Math.max(0, C.money(C.sum(doc) - C.paid(doc)))))));
+  if (C.paid(doc) > 0) box.append(h('div', { class: 'row soft' }, h('span', null, 'المدفوع' + (C.held(doc) && doc.Holder ? ' (مع ' + doc.Holder + ')' : '')), h('span', { class: 'num' }, C.fmt(C.paid(doc)))), h('div', { class: 'row soft' }, h('span', null, 'الباقي على المطعم'), h('span', { class: 'num' }, C.fmt(Math.max(0, C.money(C.sum(doc) - C.paid(doc)))))));
   if (t) box.append(h('div', { class: 'warn' }, `قد تكون مكررة (${t.why}): ${t.doc.Party || 'بلا اسم'}، `, h('span', { class: 'num' }, t.doc.Date), `، ${C.fmt(C.sum(t.doc))}. إن كانت نفسها فاحذف إحداهما.`));
   if (p.length) box.append(h('div', { class: 'soft gap' }, 'الناقص: ' + p.join('، ')));
 }
 
+/** «المبلغ مع مَن؟»: مستلم من القوائم، أو شخص آخر بالاسم، أو وصل الخزنة، أو تحويل بنكي. */
+function holderField(couriers) {
+  const known = couriers.find(c => c.Id === doc.HolderId);
+  const now = doc.PaidInto === 3 ? (known ? known.Id : 'other') : String(doc.PaidInto || '');
+  const pick = h('select', { onchange: e => {
+    const v = e.target.value, c = couriers.find(x => x.Id === v);
+    doc.PaidInto = c || v === 'other' ? 3 : Number(v);
+    doc.HolderId = c ? c.Id : null;
+    doc.Holder = c ? c.NameAr : '';
+    touch(); render();
+  } }, [['', 'اختر…'], ...couriers.map(c => [c.Id, 'مع ' + c.NameAr]), ['other', 'مع شخص آخر…'], ['1', 'وصل إلى الخزنة'], ['2', 'تحويل بنكي']].map(([v, t]) => h('option', { value: v, selected: v === now }, t)));
+  return [field('المبلغ مع مَن؟', pick),
+    now === 'other' && field('اسم من معه المبلغ', h('input', { value: doc.Holder || '', autocomplete: 'off', oninput: e => { doc.Holder = e.target.value; touch(); refreshTotals(); } })),
+    doc.PaidInto === 3 && h('div', { class: 'soft' }, 'يُسجَّل في البرنامج عُهدة عليه حتى يسلّمه للمكتب.'),
+    !couriers.length && h('div', { class: 'soft' }, 'أسماء المندوبين تصل مع «ملف القوائم» الجديد من البرنامج.')];
+}
+
+/** المورد: قائمة منسدلة من موردي البرنامج، أو مورد آخر بالاسم، أو بلا مورد. */
+function supplierField(suppliers) {
+  const known = suppliers.find(s => s.Id === doc.PartyId), other = !known && (doc.OtherParty || !!doc.Party);
+  const now = known ? known.Id : other ? 'other' : '';
+  const pick = h('select', { onchange: e => {
+    const s = suppliers.find(x => x.Id === e.target.value);
+    doc.PartyId = s ? s.Id : null;
+    doc.Party = s ? s.NameAr : '';
+    doc.OtherParty = e.target.value === 'other';
+    touch(); render();
+  } }, [['', 'بلا مورد'], ...suppliers.map(s => [s.Id, s.NameAr]), ['other', 'مورد آخر…']].map(([v, t]) => h('option', { value: v, selected: v === now }, t)));
+  return [field('المورد', pick),
+    other && field('اسم المورد', h('input', { value: doc.Party || '', autocomplete: 'off', oninput: e => { doc.Party = e.target.value; touch(); refreshTotals(); } })),
+    !suppliers.length && h('div', { class: 'soft' }, 'أسماء الموردين تصل مع «ملف القوائم» من البرنامج.')];
+}
+
 function render() {
-  const y = window.scrollY, sale = doc.Kind === 'sale', L = lists(), parties = sale ? L.Customers : L.Suppliers;
+  const y = window.scrollY, sale = doc.Kind === 'sale', L = lists();
   const bind = (k, f) => e => { doc[k] = f ? f(e.target.value) : e.target.value; touch(); refreshTotals(); };
   const branch = h('select', { onchange: bind('Branch') }), branchBox = field('الفرع', branch);
   const fillBranches = () => {
@@ -230,11 +263,11 @@ function render() {
     branch.replaceChildren(h('option', { value: '' }, 'بلا فرع'), ...list.map(b => h('option', { value: b, selected: b === doc.Branch }, b)));
     branchBox.hidden = !list.length;
   };
-  const party = picker(doc.Party, parties, x => [x.NameAr, x.NameEn], x => x.NameAr, (x, text) => {
+  const party = sale && picker(doc.Party, L.Customers, x => [x.NameAr, x.NameEn], x => x.NameAr, (x, text) => {
     doc.Party = x ? x.NameAr : text;
     doc.PartyId = x ? x.Id : null;
     fillBranches(); touch(); refreshTotals();
-  }, sale ? 'اسم المطعم' : 'اسم المورد (اختياري)');
+  }, 'اسم المطعم');
   fillBranches();
 
   const quick = h('input', { placeholder: sale ? 'خيار 10 كيلو 0.350' : 'بصل ابيض 50 كيلو 30 دينار', enterKeyHint: 'done', 'aria-label': 'سطر سريع' });
@@ -263,7 +296,7 @@ function render() {
         h('button', { class: doc.PhotoKeys.length ? 'main' : '', disabled: !doc.PhotoKeys.length, onclick: readPhotos }, 'اقرأ الصورة')),
       h('div', { id: 'ocr' })),
     h('div', { class: 'card' },
-      field(sale ? 'المطعم' : 'المورد', party), branchBox,
+      sale ? field('المطعم', party) : supplierField(L.Suppliers), branchBox,
       h('div', { class: 'two' },
         field('التاريخ', h('input', { type: 'date', value: doc.Date, onchange: e => { doc.DateSet = true; bind('Date')(e); } })),
         field('رقم الفاتورة', h('input', { class: 'n', value: doc.Number, autocomplete: 'off', oninput: bind('Number') }))),
@@ -275,12 +308,10 @@ function render() {
       h('details', { open: !!rawText }, h('summary', { class: 'soft' }, 'لصق نص أو تصحيح ما قُرئ'), text, h('button', { class: 'full gap', onclick: () => useText(text.value) }, 'حوّل النص إلى أصناف'))),
     h('div', { class: 'card' }, h('div', { id: 'totals' }),
       field('الإجمالي المكتوب في الورقة (للمطابقة)', h('input', { class: 'n', inputMode: 'decimal', value: doc.WrittenTotal ? C.fmt(doc.WrittenTotal) : '', oninput: bind('WrittenTotal', C.num) })),
-      sale && field('تم الدفع؟', h('select', { onchange: e => { doc.Pay = e.target.value; touch(); render(); } },
+      sale && field('تم الدفع؟', h('select', { onchange: e => { if (!doc.Pay) doc.PaidInto = 0; doc.Pay = e.target.value; touch(); render(); } },
         [['', 'لم يُدفع'], ['full', 'دُفع كاملاً'], ['part', 'دُفع جزء منه']].map(([v, t]) => h('option', { value: v, selected: v === (doc.Pay || '') }, t)))),
-      sale && !!doc.Pay && h('div', { class: 'two' },
-        doc.Pay === 'part' && field('المبلغ المدفوع', h('input', { class: 'n', inputMode: 'decimal', value: doc.PaidPart ? C.fmt(doc.PaidPart) : '', oninput: bind('PaidPart', C.num) })),
-        field('طريقة الدفع', h('select', { onchange: bind('PaidInto', Number) },
-          [[1, 'نقداً (الخزنة)'], [2, 'تحويل بنكي']].map(([v, t]) => h('option', { value: v, selected: v === (doc.PaidInto || 1) }, t))))),
+      sale && doc.Pay === 'part' && field('المبلغ المدفوع', h('input', { class: 'n', inputMode: 'decimal', value: doc.PaidPart ? C.fmt(doc.PaidPart) : '', oninput: bind('PaidPart', C.num) })),
+      sale && !!doc.Pay && holderField(L.Couriers),
       field('ملاحظة', h('input', { value: doc.Notes, oninput: bind('Notes') }))),
     h('div', { class: 'bar' }, h('div', null, h('button', { class: 'main', onclick: () => history.back() }, 'تم'))));
   refreshTotals();
@@ -504,7 +535,7 @@ async function send(list) {
     for (const k of d.PhotoKeys) { const u = await get('photos', k); if (u) ph.push(u.split(',')[1]); }
     out.push(C.exportDoc(d, ph));
   }
-  const now = new Date().toISOString(), bytes = await C.sealReport(setup, { Format: 1, CreatedAt: now, Docs: out });
+  const now = new Date().toISOString(), bytes = await C.sealReport(setup, C.report(now, out));
   const name = `VegFlow-phone-${now.slice(0, 19).replace(/[T:]/g, '-')}.vfph`;
   const file = new File([bytes], name, { type: 'application/octet-stream' });
   const mark = async () => {
