@@ -3,6 +3,8 @@
 'use strict';
 const C = PhoneCore, $ = s => document.querySelector(s), app = $('#app');
 const OCR_CACHE = 'vegflow-phone-ocr-7.0.0';
+const VERSION = 3; // مع رقم APP في sw.js
+let fresh = false, atHome = false;
 const OCR_FILES = ['ocr/tesseract.min.js', 'ocr/worker.min.js', 'ocr/tesseract-core-simd-lstm.wasm.js', 'ocr/ara.traineddata.gz', 'ocr/eng.traineddata.gz'];
 let setup = null, docs = [], doc = null, rawText = '', saveTimer = 0;
 
@@ -118,6 +120,8 @@ function card(d) {
     h('div', { class: 'row soft' }, h('span', null, kindText(d.Kind) + ' • ', h('span', { class: 'num' }, d.Date), d.Number ? [' • رقم ', h('span', { class: 'num' }, d.Number)] : null, C.paid(d) > 0 ? (C.paid(d) >= C.sum(d) ? ' • مدفوعة' : [' • دُفع ', h('span', { class: 'num' }, C.fmt(C.paid(d)))]) : null), h('span', { class: tag[0] }, tag[1])));
 }
 function home() {
+  if (fresh) { location.reload(); return; }
+  atHome = true;
   window.scrollTo(0, 0);
   const sorted = [...docs].sort((a, b) => b.CreatedAt.localeCompare(a.CreatedAt));
   const open = sorted.filter(waiting), done = sorted.filter(d => !waiting(d)), ready = open.filter(d => !C.problems(d).length);
@@ -141,6 +145,7 @@ function create(kind) {
 
 // ------------------------------------------------------------------ الفاتورة
 function edit(d) {
+  atHome = false;
   doc = JSON.parse(JSON.stringify(d));
   rawText = '';
   history.pushState({ doc: 1 }, '');
@@ -261,7 +266,7 @@ function render() {
       field(sale ? 'المطعم' : 'المورد', party), branchBox,
       h('div', { class: 'two' },
         field('التاريخ', h('input', { type: 'date', value: doc.Date, onchange: e => { doc.DateSet = true; bind('Date')(e); } })),
-        field('رقم الورقة', h('input', { class: 'n', value: doc.Number, autocomplete: 'off', oninput: bind('Number') }))),
+        field('رقم الفاتورة', h('input', { class: 'n', value: doc.Number, autocomplete: 'off', oninput: bind('Number') }))),
       !sale && field('دُفعت من', h('select', { onchange: bind('PaidFrom', Number) },
         [[1, 'الخزنة'], [2, 'البنك'], [3, 'من جيبي (صاحب الشركة)']].map(([v, t]) => h('option', { value: v, selected: v === doc.PaidFrom }, t))))),
     h('div', { class: 'card' }, h('b', null, 'الأصناف'), doc.Lines.map(lineView),
@@ -491,6 +496,7 @@ const pickSetup = () => $('#pick-file').click();
 
 // ------------------------------------------------------------------ الإرسال
 async function send(list) {
+  atHome = false;
   if (!setup) { toast('افتح ملف القوائم أولاً، فبه يُقفل ملف الإرسال.', 5000); return; }
   const out = [];
   for (const d of list) {
@@ -532,6 +538,7 @@ async function ocrReady() {
 }
 async function fetchOcr() { const c = await caches.open(OCR_CACHE); for (const f of OCR_FILES) if (!await c.match(f)) await c.add(f); }
 async function settings() {
+  atHome = false;
   const ready = await ocrReady(), old = docs.filter(arrived);
   const download = async e => {
     e.target.disabled = true;
@@ -553,8 +560,37 @@ async function settings() {
       h('p', { class: 'soft' }, ready ? 'جاهزة، وتعمل بلا إنترنت. الصورة لا تخرج من الهاتف.' : 'تحتاج تنزيل 9 ميغا مرة واحدة، ثم تعمل بلا إنترنت.'),
       !ready && h('button', { class: 'full', onclick: download }, 'تنزيل الآن'),
       h('p', { class: 'soft' }, 'القراءة تناسب الفاتورة المطبوعة الواضحة، وهي ضعيفة مع خط اليد. راجع كل سطر دائماً.')),
+    h('div', { class: 'card' }, h('b', null, 'نسخة التطبيق: ' + VERSION),
+      h('p', { class: 'soft' }, 'التحديث لا يمس الفواتير المسجلة. وهو يصل وحده عند فتح التطبيق مع الإنترنت.'),
+      h('button', { class: 'full', onclick: updateNow }, 'تحديث التطبيق')),
     old.length > 0 && h('div', { class: 'card' }, h('b', null, 'توفير المساحة'), h('p', { class: 'soft' }, `فواتير وصلت البرنامج: ${old.length}.`),
       h('button', { class: 'full bad', onclick: clean }, 'حذفها من الهاتف')));
+}
+
+// ------------------------------------------------------------------ التحديث
+// الآيفون يعيد التطبيق المثبّت من الذاكرة بلا فتح جديد، فلا يسأل عن التحديث وحده: نسأل كلما ظهر على الشاشة.
+async function checkUpdate() {
+  const r = 'serviceWorker' in navigator && await navigator.serviceWorker.getRegistration();
+  if (r) await r.update();
+  return r;
+}
+async function updateNow(e) {
+  e.target.disabled = true;
+  e.target.textContent = 'جارٍ البحث…';
+  try {
+    const r = await checkUpdate();
+    if (!r) throw new Error();
+    for (let i = 0; i < 40 && (r.installing || r.waiting); i++) await new Promise(x => setTimeout(x, 500));
+    if (fresh) { location.reload(); return; }
+    toast('عندك أحدث نسخة.');
+  } catch (x) { toast('تعذر التحديث. تحقق من الإنترنت.'); }
+  settings();
+}
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller;
+  // نسخة جديدة جاهزة: تُفتح فوراً من الشاشة الأولى، وإلا فعند الرجوع إليها حتى لا تنقطع كتابة فاتورة
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) return; fresh = true; if (atHome) location.reload(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate().catch(() => {}); });
 }
 
 // ------------------------------------------------------------------ البداية
