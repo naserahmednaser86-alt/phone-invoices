@@ -1,0 +1,5 @@
+.row.total { font-weight:700; font-size:18px; border-top:1px solid var(--line); margin-top:6px; padding-top:6px; }
+.strong { font-weight:700; font-size:17px; }
+.row + .row { margin-top:4px; }
+.item { display:block; width:100%; text-align:start; font-weight:400; background:none; border:0; border-top:1px solid var(--line); border-radius:0; padding:10px 0; }
+h2 .num { font-weight:400; }

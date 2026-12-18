@@ -1,0 +1,332 @@
+// واجهة «نسخة المدير». كل شيء على الهاتف في IndexedDB، والخروج الوحيد هو ما يشاركه المدير بنفسه.
+'use strict';
+const P = PhoneCore, M = ManagerCore, $ = s => document.querySelector(s), app = $('#app');
+const VERSION = 1; // مع رقم APP في sw.js
+let setup = null, link = null, entries = [], month = '', fresh = false, atHome = false;
+
+// ------------------------------------------------------------------ التخزين
+const db = new Promise((ok, no) => {
+  const r = indexedDB.open('vegflow-manager', 1);
+  r.onupgradeneeded = () => { r.result.createObjectStore('entries', { keyPath: 'Id' }); r.result.createObjectStore('kv'); };
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => no(r.error);
+});
+async function store(name, mode, f) {
+  const t = (await db).transaction(name, mode), q = f(t.objectStore(name));
+  return new Promise((ok, no) => { t.oncomplete = () => ok(q && q.result); t.onerror = t.onabort = () => no(t.error); });
+}
+const put = (s, v, k) => store(s, 'readwrite', o => k === undefined ? o.put(v) : o.put(v, k));
+
+// ------------------------------------------------------------------ أدوات الواجهة (كل نص يُضاف نصاً لا HTML، فلا يُنفَّذ أبداً)
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (k in e) e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  for (const c of kids.flat(9)) if (c != null && c !== false) e.append(c);
+  return e;
+}
+let toastTimer;
+function toast(t, ms = 3500) {
+  const e = $('#toast');
+  e.textContent = t;
+  e.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => e.classList.remove('on'), ms);
+}
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+const N = (v, cls) => h('span', { class: 'num' + (cls ? ' ' + cls : '') }, typeof v === 'number' ? M.fmt(v) : v);
+const row = (label, v, cls) => h('div', { class: 'row' + (cls ? ' ' + cls : '') }, h('span', null, label), N(v));
+const field = (label, input) => h('div', null, h('label', null, label), input);
+const select = (options, now, onpick) => h('select', { onchange: e => onpick(e.target.value) }, options.map(([v, t]) => h('option', { value: v, selected: String(v) === String(now) }, t)));
+const courier = id => (setup.Couriers.find(c => c.Id === id) || {}).Name || 'مندوب غير معروف';
+const customer = id => (setup.Customers.find(c => c.Id === id) || {}).Name || 'مطعم غير معروف';
+
+// ------------------------------------------------------------------ التنقل: زر الرجوع في الهاتف يعود شاشة واحدة
+const stack = [];
+function paint() {
+  const view = stack.length ? stack[stack.length - 1] : home;
+  atHome = !stack.length;
+  if (atHome && fresh) { location.reload(); return; }
+  app.replaceChildren(...view().flat(9).filter(k => k != null && k !== false));
+}
+function go(view) { stack.push(view); history.pushState({ n: stack.length }, ''); paint(); window.scrollTo(0, 0); }
+window.addEventListener('popstate', () => { stack.pop(); paint(); window.scrollTo(0, 0); });
+const head = (title, ...more) => h('header', null, h('button', { class: 'icon', 'aria-label': 'رجوع', onclick: () => history.back() }, '→'), h('h1', null, title), more);
+
+// ------------------------------------------------------------------ الشاشة الأولى
+function monthPick() {
+  const keys = new Set([today().slice(0, 7), month, ...entries.map(e => M.monthOf(e.Date))]);
+  for (const c of setup.Customers) for (const m of c.Months) keys.add(m.Month);
+  return select([...keys].filter(k => /^\d{4}-\d\d$/.test(k)).sort().reverse().map(k => [k, k]), month, v => { month = v; paint(); });
+}
+function home() {
+  if (!setup) return [
+    h('header', null, h('h1', null, 'نسخة المدير')),
+    h('div', { class: 'card' }, h('b', null, 'الخطوة الأولى: الربط بالبرنامج'),
+      h('p', { class: 'soft' }, 'اطلب من صاحب البرنامج «ملف بيانات المدير» و«رمز الربط». احفظ الملف في «الملفات»، ثم افتحه من هنا واكتب الرمز مرة واحدة.'),
+      h('button', { class: 'main full', onclick: pickSetup }, 'فتح ملف البيانات'))];
+  const s = M.summary(setup, entries, today(), month), wait = entries.filter(e => M.waiting(setup, e)), ready = wait.filter(e => !M.problems(e).length);
+  const busy = s.Couriers.filter(c => c.Left || c.IssuedToday || c.SpentToday);
+  return [
+    h('header', null, h('h1', null, 'نسخة المدير'), h('button', { class: 'icon', 'aria-label': 'الإعدادات', onclick: () => go(settings) }, '⚙')),
+    h('div', { class: 'two' },
+      h('button', { class: 'main big', onclick: () => create('transfer') }, 'حوّلت للمندوب'), h('button', { class: 'main big', onclick: () => create('purchases') }, 'مشتريات اليوم'),
+      h('button', { class: 'main big', onclick: () => create('payment') }, 'مطعم دفع'), h('button', { class: 'main big', onclick: () => create('bank') }, 'رصيد البنك')),
+    h('h2', null, 'اليوم ', N(today())),
+    h('div', { class: 'card' }, row('حُوّل للمندوب', s.Today.Issued), row('إجمالي المشتريات', s.Today.Spent), row('المتبقي مع المندوبين', s.Today.Left, 'total'),
+      busy.map(c => h('button', { class: 'item', onclick: () => go(() => courierView(c.Id)) }, h('div', { class: 'row' }, h('b', null, c.Name), N(c.Left, 'strong')),
+        h('div', { class: 'soft' }, 'حُوّل له اليوم ', N(c.IssuedToday), '، واشترى ', N(c.SpentToday))))),
+    h('h2', null, 'البنك'),
+    h('div', { class: 'card' }, row(s.Bank.Date ? 'الرصيد الآن' : 'الرصيد حسب البرنامج', s.Bank.Now, 'total'),
+      s.Bank.Date ? [row('في البرنامج', s.Bank.Program, 'soft'), s.Bank.Difference !== 0 && h('div', { class: 'warn' }, 'الفرق ', N(s.Bank.Difference), '. قد تكون حركة بنك لم تُسجَّل في البرنامج.')]
+        : h('div', { class: 'soft' }, 'اكتب رصيد البنك الحقيقي ليظهر الفرق إن وُجد.')),
+    h('h2', null, 'حساب المطاعم'),
+    h('div', { class: 'card' }, field('الشهر', monthPick()),
+      h('div', { class: 'gap' }, row('إجمالي الشهر', s.Month.Total), row('دفعوا منه', s.Month.Paid), row('المتبقي من الشهر', s.Month.Left, 'total')),
+      s.Month.Known && [row('مشتريات الشهر', s.Month.Spent, 'soft'), row('حُوّل للمندوبين في الشهر', s.Month.Issued, 'soft')],
+      row('كل ما على المطاعم من كل الشهور', s.Debt, 'soft'),
+      h('button', { class: 'full gap', onclick: () => go(customersView) }, 'تفصيل المطاعم')),
+    h('button', { class: 'full', onclick: () => go(log) }, `ما سجّلته (${entries.length})`),
+    h('p', { class: 'soft' }, 'بيانات البرنامج حتى ', N(when(setup.CreatedAt)), '، ومعها ما سجّلته بعدها.'),
+    h('div', { class: 'bar' }, h('div', null, h('button', { class: ready.length ? '' : 'main', onclick: () => shareText(M.text(setup, s, today())) }, 'ملخص واتساب'),
+      ready.length > 0 && h('button', { class: 'main', onclick: () => send(ready) }, `إرسال للبرنامج (${ready.length})`)))
+  ];
+}
+const when = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+
+// ------------------------------------------------------------------ المندوب
+function courierView(id) {
+  const c = M.summary(setup, entries, today(), month).Couriers.find(x => x.Id === id);
+  return [head(c.Name),
+    h('div', { class: 'card' }, row('المتبقي معه', c.Left, 'total'), c.FromCustomers > 0 && row('منه تحصيل مطاعم', c.FromCustomers, 'soft'),
+      c.Left < 0 && h('div', { class: 'warn' }, 'صرف أكثر مما معه: له عند الشركة ', N(-c.Left), '.'),
+      c.Missing > 0 && h('div', { class: 'warn' }, 'مشتريات كتبتها ولم تُسجَّل بأصنافها في البرنامج: ', N(c.Missing), '.')),
+    h('h2', null, 'بالأيام'),
+    c.Days.length ? h('div', { class: 'card' }, c.Days.map(d => h('div', { class: 'item' }, h('b', { class: 'num' }, d.Date), h('div', { class: 'soft' }, 'حُوّل له ', N(d.Issued), '، وصرف ', N(d.Spent))))) : h('p', { class: 'soft' }, 'لا حركة في آخر شهرين.'),
+    h('button', { class: 'main full', onclick: () => create('transfer', { CourierId: id }) }, 'حوّلت له مبلغاً')];
+}
+
+// ------------------------------------------------------------------ المطاعم
+let query = '';
+function customersView() {
+  const s = M.summary(setup, entries, today(), month), box = h('div');
+  const fill = () => {
+    const q = P.norm(query);
+    const list = s.Customers.filter(c => q ? P.norm(c.Name).includes(q) : c.Now.Total || c.Balance > 0).sort((a, b) => b.Now.Left - a.Now.Left || a.Name.localeCompare(b.Name, 'ar'));
+    box.replaceChildren(...(list.length ? list.map(c => h('button', { class: 'card doc', onclick: () => go(() => customerView(c.Id)) },
+      h('div', { class: 'row' }, h('b', null, c.Name), N(c.Now.Left, 'strong')),
+      h('div', { class: 'soft' }, 'الإجمالي ', N(c.Now.Total), '، دفع ', N(c.Now.Paid), c.Balance > c.Now.Left ? ['، وعليه من كل الشهور ', N(c.Balance)] : null))) : [h('p', { class: 'soft' }, 'لا يوجد مطعم بهذا الاسم.')]));
+  };
+  fill();
+  return [head('المطاعم'),
+    h('div', { class: 'card' }, h('div', { class: 'two' }, field('الشهر', monthPick()), field('بحث', h('input', { value: query, autocomplete: 'off', oninput: e => { query = e.target.value; fill(); } }))),
+      h('div', { class: 'gap' }, row('إجمالي الشهر', s.Month.Total), row('المدفوع', s.Month.Paid), row('المتبقي', s.Month.Left, 'total'))), box];
+}
+function customerView(id) {
+  const c = M.summary(setup, entries, today(), month).Customers.find(x => x.Id === id);
+  return [head(c.Name),
+    h('div', { class: 'card' }, row('كل ما عليه', Math.max(0, c.Balance), 'total'), c.Balance < 0 && row('رصيد له', -c.Balance, 'soft')),
+    h('h2', null, 'بالشهور'),
+    c.Months.length ? c.Months.map(m => h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', { class: 'num' }, m.Month), N(m.Left, 'strong')), row('الإجمالي', m.Total, 'soft'), row('المدفوع', m.Paid, 'soft'), row('المتبقي', m.Left, 'soft'),
+      m.Written != null && M.money(m.Written - m.Program) !== 0 && h('div', { class: 'warn' }, 'كتبتَ ', N(m.Written), ' وفي البرنامج ', N(m.Program), '، والفرق ', N(M.money(m.Written - m.Program)), '.'))) : h('p', { class: 'soft' }, 'لا فواتير له بعد.'),
+    h('p', { class: 'soft' }, 'المدفوع يُحسب على الشهر الأقدم أولاً، كما في البرنامج.'),
+    h('div', { class: 'two' }, h('button', { class: 'main', onclick: () => create('payment', { CustomerId: id }) }, 'دفع مبلغاً'), h('button', { onclick: () => create('month', { CustomerId: id, Date: month }) }, 'كتابة إجمالي شهر'))];
+}
+
+// ------------------------------------------------------------------ التسجيل
+const describe = e => e.Kind === 'transfer' ? `إلى ${courier(e.CourierId)} من ${(M.SOURCES.find(s => s[0] === +e.From) || [0, '؟'])[1]}`
+  : e.Kind === 'payment' ? `${customer(e.CustomerId)}، ${e.Into === 3 ? 'مع ' + courier(e.CourierId) : e.Into === 2 ? 'وصلت البنك' : 'وصلت الخزنة'}`
+    : e.Kind === 'purchases' ? (e.CourierId ? courier(e.CourierId) : 'من غير العُهد') : e.Kind === 'month' ? customer(e.CustomerId) : 'كما في البنك';
+function create(kind, preset) {
+  const now = new Date().toISOString(), only = setup.Couriers.length === 1 ? setup.Couriers[0].Id : undefined;
+  edit(Object.assign({ Id: crypto.randomUUID(), Kind: kind, Date: kind === 'month' ? month : today(), Amount: null, CourierId: kind === 'transfer' || kind === 'purchases' ? only : undefined, CustomerId: undefined, From: 0, Into: 0, Notes: '', CreatedAt: now, UpdatedAt: now, SentAt: null }, preset));
+}
+function edit(source) {
+  const e = { ...source }, known = entries.some(x => x.Id === e.Id), locked = !M.isReading(e) && M.arrived(setup, e);
+  go(() => {
+    const note = h('div', { class: 'soft', 'aria-live': 'polite' });
+    const couriers = (blank, more) => [['', blank], ...setup.Couriers.map(c => [c.Id, c.Name]), ...more];
+    const customers = select([['', 'اختر المطعم…'], ...[...setup.Customers].sort((a, b) => a.Name.localeCompare(b.Name, 'ar')).map(c => [c.Id, c.Name])], e.CustomerId || '', v => { e.CustomerId = v || undefined; hint(); });
+    const before = M.summary(setup, entries.filter(x => x.Id !== e.Id), today(), month);
+    function hint() {
+      const after = M.problems(e).length ? null : M.summary(setup, [...entries.filter(x => x.Id !== e.Id), e], today(), month), list = [];
+      if (after && e.Kind === 'transfer') list.push('سيصير مع ', courier(e.CourierId), ' ', N(after.Couriers.find(c => c.Id === e.CourierId).Left), '.');
+      if (after && e.Kind === 'purchases' && e.CourierId) list.push('سيبقى مع ', courier(e.CourierId), ' ', N(after.Couriers.find(c => c.Id === e.CourierId).Left), '.');
+      if (e.Kind === 'payment' && e.CustomerId) { const c = (after || before).Customers.find(x => x.Id === e.CustomerId); list.push(after ? 'سيبقى عليه ' : 'عليه الآن ', N(c.Balance), '.'); }
+      if (after && e.Kind === 'bank' && after.Bank.Difference) list.push('الفرق عن البرنامج ', N(after.Bank.Difference), '.');
+      // مبلغ ثانٍ لنفس اليوم يُجمع مع الأول: يُقال صراحة حتى لا يُكتب المبلغ مرتين
+      const same = e.Kind === 'purchases' && entries.filter(x => x.Id !== e.Id && x.Kind === 'purchases' && x.Date === e.Date && (x.CourierId || null) === (e.CourierId || null));
+      if (same && same.length) list.push(' كتبت لنفس اليوم من قبل ', N(M.money(same.reduce((a, x) => a + x.Amount, 0))), '، وهذا يُجمع معه.');
+      note.replaceChildren(...list);
+    }
+    const save = async () => {
+      const p = M.problems(e);
+      if (p.length) { toast(p[0]); return; }
+      e.UpdatedAt = new Date().toISOString();
+      // رصيد البنك لليوم نفسه، وإجمالي المطعم للشهر نفسه: يحل الجديد محل القديم
+      const old = known ? null : entries.find(x => x.Kind === e.Kind && (e.Kind === 'bank' ? x.Date === e.Date : e.Kind === 'month' && x.CustomerId === e.CustomerId && M.monthOf(x.Date) === M.monthOf(e.Date)));
+      if (old) { e.Id = old.Id; e.SentAt = old.SentAt; }
+      try { await put('entries', { ...e }); } catch (x) { toast('تعذر الحفظ: ذاكرة الهاتف ممتلئة.', 6000); return; }
+      entries = [...entries.filter(x => x.Id !== e.Id), { ...e }];
+      history.back();
+      toast('حُفظ. أرسله للبرنامج عندما تنتهي.');
+    };
+    const remove = async () => {
+      if (!confirm(e.SentAt ? 'حذفها من الهاتف؟ أُرسلت من قبل، وما استورده البرنامج لا يتأثر.' : 'حذفها من الهاتف؟')) return;
+      await store('entries', 'readwrite', o => o.delete(e.Id));
+      entries = entries.filter(x => x.Id !== e.Id);
+      history.back();
+    };
+    const buyer = e.CourierId === undefined ? '' : e.CourierId || 'none';
+    hint();
+    if (locked) return [head(M.KINDS[e.Kind]), h('div', { class: 'warn' }, 'وصلت البرنامج. أي تعديل عليها يكون من البرنامج نفسه.'),
+      h('div', { class: 'card' }, row('المبلغ', e.Amount, 'total'), row('التاريخ', e.Date), h('div', null, describe(e)), e.Notes && h('div', { class: 'soft' }, e.Notes)), h('button', { class: 'bad full', onclick: remove }, 'حذف من الهاتف')];
+    return [head(M.KINDS[e.Kind], known && h('button', { class: 'bad', onclick: remove }, 'حذف')),
+      h('div', { class: 'card' },
+        e.Kind === 'transfer' && field('إلى المندوب', select(couriers('اختر المندوب…', []), e.CourierId || '', v => { e.CourierId = v || undefined; hint(); })),
+        e.Kind === 'purchases' && field('من اشترى؟', select(couriers('اختر…', [['none', 'دُفعت من غير عُهدة المندوب']]), buyer, v => { e.CourierId = v === '' ? undefined : v === 'none' ? null : v; hint(); })),
+        (e.Kind === 'payment' || e.Kind === 'month') && field('المطعم', customers),
+        field({ bank: 'الرصيد كما في البنك', purchases: 'إجمالي المشتريات مع النثريات', month: 'إجمالي حسابه في الشهر' }[e.Kind] || 'المبلغ',
+          h('input', { class: 'n', inputMode: e.Kind === 'bank' ? 'text' : 'decimal', value: e.Amount == null ? '' : M.fmt(e.Amount), autocomplete: 'off', oninput: x => { e.Amount = /\d/.test(P.digits(x.target.value)) ? M.money(M.amount(x.target.value)) : null; hint(); } })),
+        e.Kind === 'transfer' && field('حُوّل من', select([['', 'اختر…'], ...M.SOURCES], e.From || '', v => { e.From = +v; hint(); })),
+        e.Kind === 'payment' && field('أين وصل المبلغ؟', select([['', 'اختر…'], [2, 'البنك'], [1, 'الخزنة'], ...setup.Couriers.map(c => [c.Id, 'مع ' + c.Name])], e.Into === 3 ? e.CourierId : e.Into || '', v => { const c = setup.Couriers.find(x => x.Id === v); e.Into = c ? 3 : +v; e.CourierId = c ? c.Id : undefined; hint(); })),
+        e.Kind === 'month' ? field('الشهر', h('input', { type: 'month', value: M.monthOf(e.Date), onchange: x => { e.Date = x.target.value; hint(); } }))
+          : field('التاريخ', h('input', { type: 'date', value: e.Date, max: today(), onchange: x => { e.Date = x.target.value; hint(); } })),
+        field('ملاحظة (اختياري)', h('input', { value: e.Notes || '', autocomplete: 'off', oninput: x => { e.Notes = x.target.value; } })),
+        h('div', { class: 'gap' }, note)),
+      M.isReading(e) && h('p', { class: 'soft' }, { bank: 'يظهر في البرنامج بجانب رصيده ليُعرف الفرق.', purchases: 'الأصناف تُسجَّل في البرنامج أو «فواتير الهاتف». هذا الإجمالي يكشف ما لم يُسجَّل.', month: 'حساب الفواتير يبقى في البرنامج. هذا الرقم يظهر بجانبه ليُعرف الفرق.' }[e.Kind]),
+      h('div', { class: 'bar' }, h('div', null, h('button', { class: 'main', onclick: save }, 'حفظ')))];
+  });
+}
+
+// ------------------------------------------------------------------ ما سجّلته
+function log() {
+  const list = [...entries].sort((a, b) => b.Date.localeCompare(a.Date) || b.CreatedAt.localeCompare(a.CreatedAt));
+  const tag = e => !M.waiting(setup, e) ? (M.arrived(setup, e) ? 'وصلت البرنامج ✓' : 'أُرسلت') : 'لم تُرسل';
+  return [head('ما سجّلته'), list.length ? list.slice(0, 300).map(e => h('button', { class: 'card doc', onclick: () => edit(e) }, h('div', { class: 'row' }, h('b', null, M.KINDS[e.Kind]), N(e.Amount, 'strong')),
+    h('div', { class: 'row soft' }, h('span', null, describe(e), ' • ', N(e.Kind === 'month' ? M.monthOf(e.Date) : e.Date)), h('span', { class: 'tag' }, tag(e))))) : h('p', { class: 'soft' }, 'لم تسجّل شيئاً بعد.')];
+}
+
+// ------------------------------------------------------------------ الإرسال
+async function shareText(t) {
+  if (navigator.share) { try { await navigator.share({ text: t }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  window.open('https://wa.me/?text=' + encodeURIComponent(t), '_blank', 'noopener');
+}
+async function send(list) {
+  const now = new Date().toISOString(), bytes = await M.sealReport(Uint8Array.from(link.Id), Uint8Array.from(link.Key), now, list);
+  const name = `VegFlow-manager-${now.slice(0, 19).replace(/[T:]/g, '-')}.vfmr`, file = new File([bytes], name, { type: 'application/octet-stream' });
+  const mark = async () => {
+    for (const d of list) { const x = entries.find(q => q.Id === d.Id); if (x && x.UpdatedAt === d.UpdatedAt) { x.SentAt = now; await put('entries', { ...x }); } }
+    history.back();
+    toast('سُجّلت كمُرسلة. إن أرسلتها مرة أخرى فلن تتكرر في البرنامج.', 5000);
+  };
+  const share = async () => {
+    try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') toast('المشاركة غير متاحة. احفظ الملف ثم أرسله.', 5000); return; }
+    await mark();
+  };
+  const saved = h('button', { class: 'full gap', hidden: true, onclick: mark }, 'حُفظ الملف، سجّلها كمُرسلة');
+  const save = () => { const a = h('a', { href: URL.createObjectURL(file), download: name }); document.body.append(a); a.click(); a.remove(); saved.hidden = false; };
+  const can = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  go(() => [head('إرسال للبرنامج'),
+    h('div', { class: 'card' }, h('b', null, `عدد العمليات: ${list.length}`), list.map(e => h('div', { class: 'row soft' }, h('span', null, `${M.KINDS[e.Kind]} • ${describe(e)}`), N(e.Amount))),
+      h('p', { class: 'soft' }, 'الملف مشفّر ولا يفتحه إلا البرنامج. اختر «واتساب» ثم صاحب البرنامج.'),
+      can && h('button', { class: 'main full', onclick: share }, 'إرسال على واتساب'),
+      h('button', { class: 'full gap' + (can ? '' : ' main'), onclick: save }, 'حفظ الملف على الهاتف'), saved)]);
+}
+
+// ------------------------------------------------------------------ ملف البيانات والربط
+const pickSetup = () => $('#pick-file').click();
+$('#pick-file').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (f) loadSetup(new Uint8Array(await f.arrayBuffer()));
+});
+async function loadSetup(bytes) {
+  let id;
+  try { id = Array.from(M.setupId(bytes)); } catch (x) { toast(x.message, 6000); return; }
+  if (link && link.Id.join() === id.join()) { try { await accept(await M.openSetup(bytes, Uint8Array.from(link.Key)), link); } catch (x) { toast(x.message, 6000); } return; }
+  const input = h('input', { class: 'n', autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, placeholder: 'ABCD-EFGH-JKMN', 'aria-label': 'رمز الربط' });
+  const open = async b => {
+    if (M.cleanCode(input.value).length !== 12) { toast('الرمز 12 خانة. تأكد من كتابته كاملاً.'); return; }
+    b.target.disabled = true;
+    try {
+      const key = await M.keyOf(Uint8Array.from(id), input.value);
+      let s;
+      try { s = await M.openSetup(bytes, key); } catch (x) { throw new Error('الرمز غير صحيح، أو الملف ناقص.'); }
+      stack.pop(); // شاشة الرمز لا يُرجع إليها
+      history.replaceState({ n: 0 }, '');
+      await accept(s, { Id: id, Key: Array.from(key) });
+    } catch (x) { toast(x.message, 6000); b.target.disabled = false; }
+  };
+  go(() => [head('رمز الربط'), h('div', { class: 'card' }, h('p', { class: 'soft' }, setup ? 'هذا الملف برمز جديد. ' : '', 'اكتب الرمز الذي أرسله صاحب البرنامج. يُكتب مرة واحدة.'), input, h('button', { class: 'main full gap', onclick: open }, 'ربط'))]);
+}
+async function accept(s, l) {
+  if (setup && link && link.Id.join() === l.Id.join() && Date.parse(s.CreatedAt) < Date.parse(setup.CreatedAt)) { toast('هذا الملف أقدم من البيانات الموجودة. لم يتغير شيء.', 5000); return; }
+  await put('kv', s, 'setup');
+  await put('kv', l, 'link');
+  setup = s; link = l;
+  paint();
+  toast(`البيانات جاهزة: ${s.Customers.length} مطعم، ${s.Couriers.length} مندوب.`, 5000);
+}
+
+// ------------------------------------------------------------------ الإعدادات والتحديث
+function settings() {
+  const old = entries.filter(e => !M.isReading(e) && M.arrived(setup, e) && e.Date < setup.From);
+  const clean = async () => {
+    if (!confirm('حذف العمليات القديمة التي وصلت البرنامج من هذا الهاتف؟')) return;
+    for (const e of old) await store('entries', 'readwrite', o => o.delete(e.Id));
+    entries = entries.filter(e => !old.includes(e));
+    paint();
+  };
+  return [head('الإعدادات'),
+    h('div', { class: 'card' }, h('b', null, 'بيانات البرنامج'), h('p', { class: 'soft' }, `من ${setup.Company || 'البرنامج'}، بتاريخ `, N(when(setup.CreatedAt)), '. اطلب ملفاً جديداً كلما أردت أحدث الأرقام. ما سجّلته لا يُمس.'),
+      h('button', { class: 'main full', onclick: pickSetup }, 'فتح ملف بيانات أحدث')),
+    h('div', { class: 'card' }, h('b', null, 'نسخة التطبيق: ' + VERSION), h('p', { class: 'soft' }, 'التحديث يصل وحده عند فتح التطبيق مع الإنترنت، ولا يمس ما سجّلته.'), h('button', { class: 'full', onclick: updateNow }, 'تحديث التطبيق')),
+    old.length > 0 && h('button', { class: 'bad full', onclick: clean }, `حذف القديم الذي وصل البرنامج (${old.length})`)];
+}
+async function checkUpdate() {
+  const r = 'serviceWorker' in navigator && await navigator.serviceWorker.getRegistration();
+  if (r) await r.update();
+  return r;
+}
+async function updateNow(e) {
+  e.target.disabled = true;
+  e.target.textContent = 'جارٍ البحث…';
+  try {
+    const r = await checkUpdate();
+    if (!r) throw new Error();
+    for (let i = 0; i < 40 && (r.installing || r.waiting); i++) await new Promise(x => setTimeout(x, 500));
+    if (fresh) { location.reload(); return; }
+    toast('عندك أحدث نسخة.');
+  } catch (x) { toast('تعذر التحديث. تحقق من الإنترنت.'); }
+  paint();
+}
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) return; fresh = true; if (atHome) location.reload(); });
+}
+// الآيفون يعيد التطبيق من الذاكرة: اليوم قد يكون تغيّر، والتحديث قد يكون وصل
+let shown = today();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  checkUpdate().catch(() => {});
+  if (shown !== today()) { shown = today(); if (atHome) { month = shown.slice(0, 7); paint(); } }
+});
+
+// ------------------------------------------------------------------ البداية
+(async () => {
+  month = today().slice(0, 7);
+  try {
+    setup = await store('kv', 'readonly', o => o.get('setup')) || null;
+    link = await store('kv', 'readonly', o => o.get('link')) || null;
+    entries = await store('entries', 'readonly', o => o.getAll()) || [];
+  } catch (e) { toast('تعذر فتح ذاكرة التطبيق. لا تستخدم التصفح الخاص.', 8000); }
+  paint();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();

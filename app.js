@@ -3,7 +3,7 @@
 'use strict';
 const C = PhoneCore, $ = s => document.querySelector(s), app = $('#app');
 const OCR_CACHE = 'vegflow-phone-ocr-7.0.0';
-const VERSION = 4; // مع رقم APP في sw.js
+const VERSION = 5; // مع رقم APP في sw.js
 let fresh = false, atHome = false;
 const OCR_FILES = ['ocr/tesseract.min.js', 'ocr/worker.min.js', 'ocr/tesseract-core-simd-lstm.wasm.js', 'ocr/ara.traineddata.gz', 'ocr/eng.traineddata.gz'];
 let setup = null, docs = [], doc = null, rawText = '', saveTimer = 0;
@@ -104,7 +104,7 @@ async function leave() {
   await flush();
   doc = null;
   // فاتورة فارغة لم يُكتب فيها شيء: لا تبقى
-  if (d && !d.PhotoKeys.length && !d.Party && !d.Number && d.Lines.every(C.blank)) {
+  if (d && !d.PhotoKeys.length && !d.Party && !d.Number && !(d.Expenses || []).length && d.Lines.every(C.blank)) {
     docs = docs.filter(x => x.Id !== d.Id);
     await del('docs', d.Id);
   }
@@ -116,8 +116,8 @@ function card(d) {
   const p = C.problems(d);
   const tag = arrived(d) ? ['tag', 'وصلت البرنامج ✓'] : p.length ? ['tag warn', 'ناقصة: ' + p[0]] : waiting(d) ? ['tag', 'جاهزة للإرسال'] : ['tag', 'أُرسلت'];
   return h('button', { class: 'card doc', onclick: () => edit(d) },
-    h('div', { class: 'row' }, h('b', null, d.Party || (d.Kind === 'sale' ? 'بلا مطعم' : 'بلا مورد')), h('b', { class: 'num' }, C.fmt(C.sum(d)))),
-    h('div', { class: 'row soft' }, h('span', null, kindText(d.Kind) + ' • ', h('span', { class: 'num' }, d.Date), d.Number ? [' • رقم ', h('span', { class: 'num' }, d.Number)] : null, C.paid(d) > 0 ? (C.paid(d) >= C.sum(d) ? ' • مدفوعة' : [' • دُفع ', h('span', { class: 'num' }, C.fmt(C.paid(d)))]) : null, C.held(d) && d.Holder ? ' مع ' + d.Holder : null), h('span', { class: tag[0] }, tag[1])));
+    h('div', { class: 'row' }, h('b', null, d.Party || (d.Kind === 'sale' ? 'بلا مطعم' : 'بلا مورد')), h('b', { class: 'num' }, C.fmt(C.grand(d)))),
+    h('div', { class: 'row soft' }, h('span', null, kindText(d.Kind) + ' • ', h('span', { class: 'num' }, d.Date), d.Number ? [' • رقم ', h('span', { class: 'num' }, d.Number)] : null, C.paid(d) > 0 ? (C.paid(d) >= C.sum(d) ? ' • مدفوعة' : [' • دُفع ', h('span', { class: 'num' }, C.fmt(C.paid(d)))]) : null, C.held(d) && d.Holder ? ' مع ' + d.Holder : null, C.custody(d) && d.Holder ? ' • من عُهدة ' + d.Holder : null), h('span', { class: tag[0] }, tag[1])));
 }
 function home() {
   if (fresh) { location.reload(); return; }
@@ -140,7 +140,7 @@ function home() {
 }
 function create(kind) {
   const now = new Date().toISOString();
-  edit({ Id: crypto.randomUUID(), Kind: kind, Date: today(), DateSet: false, Number: '', Party: '', PartyId: null, Branch: '', PaidFrom: 1, Pay: '', PaidPart: 0, PaidInto: 0, Holder: '', HolderId: null, Notes: '', WrittenTotal: 0, Lines: [], PhotoKeys: [], CreatedAt: now, UpdatedAt: now, SentAt: null });
+  edit({ Id: crypto.randomUUID(), Kind: kind, Date: today(), DateSet: false, Number: '', Party: '', PartyId: null, Branch: '', PaidFrom: kind === 'purchase' && lists().Couriers.length ? null : 1, Expenses: [], Pay: '', PaidPart: 0, PaidInto: 0, Holder: '', HolderId: null, Notes: '', WrittenTotal: 0, Lines: [], PhotoKeys: [], CreatedAt: now, UpdatedAt: now, SentAt: null });
 }
 
 // ------------------------------------------------------------------ الفاتورة
@@ -209,11 +209,44 @@ function lineView(l, i) {
       h('button', { class: 'bad', onclick: () => { doc.Lines.splice(i, 1); touch(); render(); } }, 'حذف')));
 }
 
+/** «دُفعت من»: بلا اختيار مسبق إن كان هناك مندوبون، فالشراء من العُهدة لا يُسجَّل على الخزنة سهواً. */
+function sourceField(couriers) {
+  const known = couriers.find(c => c.Id === doc.HolderId);
+  const now = C.custody(doc) ? (known ? known.Id : 'other') : doc.PaidFrom == null ? '' : String(doc.PaidFrom);
+  const pick = h('select', { onchange: e => {
+    const v = e.target.value, c = couriers.find(x => x.Id === v);
+    doc.PaidFrom = c || v === 'other' ? 0 : v === '' ? null : Number(v);
+    doc.HolderId = c ? c.Id : null;
+    doc.Holder = c ? c.NameAr : '';
+    touch(); render();
+  } }, [['', 'اختر…'], ...couriers.map(c => [c.Id, 'من عُهدة ' + c.NameAr]), ['other', 'من عُهدة شخص آخر…'], ['1', 'الخزنة'], ['2', 'البنك'], ['3', 'من جيبي (صاحب الشركة)']]
+    .map(([v, t]) => h('option', { value: v, selected: v === now }, t)));
+  return [field('دُفعت من', pick),
+    now === 'other' && field('اسم من دفع من عُهدته', h('input', { value: doc.Holder || '', autocomplete: 'off', oninput: e => { doc.Holder = e.target.value; touch(); refreshTotals(); } })),
+    C.custody(doc) && h('div', { class: 'soft' }, 'يُخصم المبلغ في البرنامج من عُهدته.')];
+}
+
+/** مصاريف المشوار: عربانة وبوابة وبنزين… تُسجَّل مصروفات من نفس مصدر الدفع، لا أصنافاً. */
+function expenseView(x, i) {
+  const amount = h('input', { class: 'n', inputMode: 'decimal', value: x.Amount || '', 'aria-label': 'مبلغ المصروف', oninput: e => { x.Amount = C.num(e.target.value); touch(); refreshTotals(); } });
+  const kind = h('select', { 'aria-label': 'نوع المصروف', onchange: e => { x.Category = Number(e.target.value); touch(); } }, C.EXPENSES.map(([v, t]) => h('option', { value: v, selected: v === x.Category }, t)));
+  return h('div', { class: 'line' },
+    h('div', { class: 'two' }, field('النوع', kind), field('المبلغ', amount)),
+    h('div', { class: 'two gap' }, h('input', { value: x.Description || '', placeholder: 'بيان (اختياري)', 'aria-label': 'بيان المصروف', oninput: e => { x.Description = e.target.value; touch(); } }),
+      h('button', { class: 'bad', onclick: () => { doc.Expenses.splice(i, 1); touch(); render(); } }, 'حذف')));
+}
+function addExpense(x) {
+  doc.Expenses = (doc.Expenses || []).concat(x);
+  touch();
+}
+
 function refreshTotals() {
   const box = $('#totals');
   if (!box) return;
   const diff = C.mismatch(doc), t = C.twin(doc, docs), p = C.problems(doc);
   box.replaceChildren(h('div', { class: 'row' }, h('b', null, 'مجموع الأصناف'), h('b', { class: 'num' }, C.fmt(C.sum(doc)))));
+  if (C.expenses(doc) > 0) box.append(h('div', { class: 'row soft' }, h('span', null, 'مصاريف المشوار'), h('span', { class: 'num' }, C.fmt(C.expenses(doc)))),
+    h('div', { class: 'row' }, h('b', null, 'المدفوع كله'), h('b', { class: 'num' }, C.fmt(C.grand(doc)))));
   if (diff) box.append(h('div', { class: 'warn' }, `المجموع ${diff > 0 ? 'أكبر' : 'أقل'} من إجمالي الورقة بـ ${C.fmt(Math.abs(diff))}. راجع الأصناف.`));
   if (C.paid(doc) > 0) box.append(h('div', { class: 'row soft' }, h('span', null, 'المدفوع' + (C.held(doc) && doc.Holder ? ' (مع ' + doc.Holder + ')' : '')), h('span', { class: 'num' }, C.fmt(C.paid(doc)))), h('div', { class: 'row soft' }, h('span', null, 'الباقي على المطعم'), h('span', { class: 'num' }, C.fmt(Math.max(0, C.money(C.sum(doc) - C.paid(doc)))))));
   if (t) box.append(h('div', { class: 'warn' }, `قد تكون مكررة (${t.why}): ${t.doc.Party || 'بلا اسم'}، `, h('span', { class: 'num' }, t.doc.Date), `، ${C.fmt(C.sum(t.doc))}. إن كانت نفسها فاحذف إحداهما.`));
@@ -274,6 +307,14 @@ function render() {
   const addQuick = () => {
     const t = quick.value.trim();
     if (!t) return;
+    const spent = sale ? null : C.parseExpense(t, L.Items);
+    if (spent) {
+      addExpense(spent);
+      render();
+      toast('أُضيف إلى مصاريف المشوار، لا إلى الأصناف.');
+      $('#quick input').focus();
+      return;
+    }
     addLine(Object.assign(fromParsed(C.parseLine(t, L.Items, doc.Kind), true), { Raw: t }));
     render();
     $('#quick input').focus();
@@ -300,12 +341,15 @@ function render() {
       h('div', { class: 'two' },
         field('التاريخ', h('input', { type: 'date', value: doc.Date, onchange: e => { doc.DateSet = true; bind('Date')(e); } })),
         field('رقم الفاتورة', h('input', { class: 'n', value: doc.Number, autocomplete: 'off', oninput: bind('Number') }))),
-      !sale && field('دُفعت من', h('select', { onchange: bind('PaidFrom', Number) },
-        [[1, 'الخزنة'], [2, 'البنك'], [3, 'من جيبي (صاحب الشركة)']].map(([v, t]) => h('option', { value: v, selected: v === doc.PaidFrom }, t))))),
+      !sale && sourceField(L.Couriers)),
     h('div', { class: 'card' }, h('b', null, 'الأصناف'), doc.Lines.map(lineView),
       h('div', { class: 'line', id: 'quick' }, h('label', null, 'سطر سريع: الصنف ثم الكمية ثم ' + (sale ? 'السعر' : 'المبلغ')), quick,
         h('div', { class: 'two gap' }, h('button', { onclick: addQuick }, 'إضافة السطر'), h('button', { onclick: () => { addLine({}); render(); } }, 'سطر فارغ'))),
       h('details', { open: !!rawText }, h('summary', { class: 'soft' }, 'لصق نص أو تصحيح ما قُرئ'), text, h('button', { class: 'full gap', onclick: () => useText(text.value) }, 'حوّل النص إلى أصناف'))),
+    !sale && h('div', { class: 'card' }, h('b', null, 'مصاريف المشوار (نثريات)'),
+      h('div', { class: 'soft' }, 'عربانة، بوابة، بنزين… تُسجَّل مصروفات لا أصنافاً.'),
+      (doc.Expenses || []).map(expenseView),
+      h('button', { class: 'full gap', onclick: () => { addExpense({ Category: 13, Amount: 0, Description: '' }); render(); } }, 'إضافة مصروف')),
     h('div', { class: 'card' }, h('div', { id: 'totals' }),
       field('الإجمالي المكتوب في الورقة (للمطابقة)', h('input', { class: 'n', inputMode: 'decimal', value: doc.WrittenTotal ? C.fmt(doc.WrittenTotal) : '', oninput: bind('WrittenTotal', C.num) })),
       sale && field('تم الدفع؟', h('select', { onchange: e => { if (!doc.Pay) doc.PaidInto = 0; doc.Pay = e.target.value; touch(); render(); } },
@@ -330,6 +374,11 @@ function useText(t) {
   for (const l of r.lines) {
     const i = kept.indexOf(l.raw);
     if (i >= 0) { kept.splice(i, 1); continue; } // أكّده المالك من قبل
+    const spent = doc.Kind === 'purchase' && C.parseExpense(l.raw, lists().Items);
+    if (spent) {
+      if (!(doc.Expenses || []).some(x => x.Raw === l.raw)) addExpense(Object.assign(spent, { Raw: l.raw }));
+      continue;
+    }
     addLine(Object.assign(fromParsed(l, false), { Raw: l.raw, Read: true }));
   }
   rawText = t;
@@ -557,7 +606,7 @@ async function send(list) {
   const saved = h('button', { class: 'full gap', hidden: true, onclick: mark }, 'حُفظ الملف، سجّلها كمُرسلة');
   show(h('header', null, back(home), h('h1', null, 'إرسال للبرنامج')),
     h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', null, `عدد الفواتير: ${list.length}`), h('span', { class: 'soft num' }, bytes.length > 1048576 ? (bytes.length / 1048576).toFixed(1) + ' MB' : Math.ceil(bytes.length / 1024) + ' KB')),
-      list.map(d => h('div', { class: 'row soft' }, h('span', null, `${kindText(d.Kind)} • ${d.Party || 'بلا اسم'}`), h('span', { class: 'num' }, C.fmt(C.sum(d))))),
+      list.map(d => h('div', { class: 'row soft' }, h('span', null, `${kindText(d.Kind)} • ${d.Party || 'بلا اسم'}`), h('span', { class: 'num' }, C.fmt(C.grand(d))))),
       h('p', { class: 'soft' }, 'الملف مشفّر ولا يفتحه إلا برنامجك. أرسله إلى جهاز المكتب، ثم افتحه من «فواتير الهاتف» في البرنامج.'),
       can && h('button', { class: 'main full', onclick: share }, 'مشاركة الملف'),
       h('button', { class: 'full gap' + (can ? '' : ' main'), onclick: save }, 'حفظ الملف على الهاتف'), saved));

@@ -169,10 +169,42 @@
       }
       const l = parseLine(raw, items, kind, out.lines.length + 1);
       if (l.name.replace(/[^\p{L}]/gu, '').length < 2) continue;
-      if (nums.length >= 1 && (l.item || l.options.length || nums.length >= 2)) out.lines.push(Object.assign(l, { raw: raw.trim() }));
+      if (nums.length >= 1 && (l.item || l.options.length || nums.length >= 2 || (kind === 'purchase' && expenseKind(raw)))) out.lines.push(Object.assign(l, { raw: raw.trim() }));
     }
     return out;
   }
+
+  // ---------------------------------------------------------------- مصاريف مشوار الشراء: مصروفات لا أصناف
+  /** [رقم النوع في البرنامج (ExpenseCategory)، الاسم، أول كلمة تدل عليه]. الكلمات نفسها في PhoneImportService. */
+  const EXPENSES = [
+    [13, 'عربانة نقل', ['عربانه', 'عربيه', 'حمال', 'حماله', 'شيال', 'تحميل']],
+    [14, 'رسوم البوابة', ['بوابه', 'باب', 'تذكره', 'رسوم']],
+    [18, 'مواقف (باركن)', ['باركن', 'باركنج', 'باركينج', 'مواقف', 'موقف']],
+    [1, 'بنزين', ['بنزين', 'بانزين', 'ديزل', 'وقود']],
+    [4, 'طوارئ الطريق (بنشر / تاير)', ['بنشر', 'تاير', 'ونش', 'سطحه']],
+    [15, 'مستلزمات المخزن', ['اكياس', 'مستلزمات', 'سكين', 'سكاكين', 'كراتين']],
+    [10, 'نثريات', ['نثريات', 'نثريه', 'مصاريف', 'مصروف', 'مصروفات']]
+  ];
+  function expenseKind(text) {
+    const first = norm(text).split(' ').find(w => w && !FILLERS.has(w) && !isNum(w)) || '';
+    const bare = first.startsWith('ال') && first.length > 4 ? first.slice(2) : first;
+    const hit = EXPENSES.find(e => e[2].includes(first) || e[2].includes(bare));
+    return hit ? hit[0] : null;
+  }
+  /** «عربانة 1.500» في فاتورة شراء ← مصروف. اسم صنف موجود في القوائم يبقى صنفاً. */
+  function parseExpense(text, items) {
+    const kind = expenseKind(text);
+    if (kind == null) return null;
+    const words = norm(text).replace(/(\d)([^\d\s.])/g, '$1 $2').replace(/([^\d\s.])(\d)/g, '$1 $2').split(' ').filter(Boolean);
+    const ns = words.filter(isNum).map(Number), name = words.filter(w => !isNum(w) && !FILLERS.has(w)).join(' ');
+    if (!ns.length || (items || []).some(i => itemNames(i).some(n => norm(n) === name))) return null;
+    const t = triple(ns);
+    return { Category: kind, Amount: money(t ? t.t : ns[ns.length - 1]), Description: name };
+  }
+  const expenses = doc => doc.Kind !== 'purchase' ? 0 : money((doc.Expenses || []).reduce((a, e) => a + (+e.Amount || 0), 0));
+  /** ما دُفع فعلاً: الأصناف والمصاريف معها. */
+  const grand = doc => money(sum(doc) + expenses(doc));
+  const custody = doc => doc.Kind === 'purchase' && doc.PaidFrom === 0;
 
   // ---------------------------------------------------------------- الفاتورة: النواقص والتكرار
   const sum = doc => money((doc.Lines || []).reduce((a, l) => a + (+l.Total || 0), 0));
@@ -196,13 +228,18 @@
     }
     if (paid(doc) > 0 && ![1, 2, 3].includes(+doc.PaidInto)) p.push('اختر مع مَن المبلغ');
     if (held(doc) && !String(doc.Holder || '').trim()) p.push('اكتب اسم من معه المبلغ');
+    if (doc.Kind === 'purchase') {
+      if (doc.PaidFrom == null) p.push('اختر دُفعت من');
+      if (custody(doc) && !String(doc.Holder || '').trim()) p.push('اكتب اسم المندوب');
+      if ((doc.Expenses || []).some(e => !(+e.Amount > 0))) p.push('مصروف بلا مبلغ');
+    }
     const r = lines.filter(l => l.Review).length;
     if (r) p.push(r === 1 ? 'سطر يحتاج مراجعتك' : r + ' أسطر تحتاج مراجعتك');
     return p;
   }
 
   function mismatch(doc) {
-    const s = sum(doc), w = +doc.WrittenTotal || 0;
+    const s = grand(doc), w = +doc.WrittenTotal || 0;
     return w > 0 && Math.abs(s - w) > 0.0005 ? money(s - w) : 0;
   }
 
@@ -262,22 +299,24 @@
 
   /** ما يخرج من الهاتف فقط: بلا حالات داخلية. */
   function exportDoc(doc, photos) {
+    const who = held(doc) || custody(doc);
     return {
       Id: doc.Id, Kind: doc.Kind, Date: doc.Date, Number: digits(doc.Number || '').trim(), Party: String(doc.Party || '').trim(), PartyId: doc.PartyId || null,
       Branch: String(doc.Branch || '').trim() || null, PaidFrom: doc.Kind === 'purchase' ? (doc.PaidFrom == null ? 1 : +doc.PaidFrom) : null,
       PaidFull: doc.Kind === 'sale' && doc.Pay === 'full', Paid: paid(doc), PaidInto: paid(doc) > 0 ? +doc.PaidInto || 1 : null,
-      Holder: held(doc) ? String(doc.Holder || '').trim() : null, HolderId: held(doc) ? doc.HolderId || null : null,
+      Holder: who ? String(doc.Holder || '').trim() : null, HolderId: who ? doc.HolderId || null : null,
+      Expenses: doc.Kind === 'purchase' ? (doc.Expenses || []).map(e => ({ Category: +e.Category, Amount: money(+e.Amount), Description: String(e.Description || '').trim() || null })) : [],
       Notes: String(doc.Notes || '').trim() || null, WrittenTotal: money(+doc.WrittenTotal || 0),
       Lines: doc.Lines.filter(l => !blank(l)).map(l => ({ Item: String(l.Item).trim(), ItemId: l.ItemId || null, Unit: l.Unit || 'كيلو', Quantity: money(l.Quantity), Price: l.Price, Total: money(l.Total) })),
       Photos: photos || []
     };
   }
 
-  /** 2: فيه نقد مع مستلم، فيرفضه البرنامج الأقدم بدل أن يسجّله في الخزنة. */
-  const report = (at, docs) => ({ Format: docs.some(d => d.PaidInto === 3) ? 2 : 1, CreatedAt: at, Docs: docs });
+  /** 2: فيه نقد مع مستلم. 3: فيه شراء من عُهدة أو مصاريف. البرنامج الأقدم يرفضه بدل أن يسجّله خطأ. */
+  const report = (at, docs) => ({ Format: docs.some(d => d.PaidFrom === 0 || (d.Expenses || []).length) ? 3 : docs.some(d => d.PaidInto === 3) ? 2 : 1, CreatedAt: at, Docs: docs });
 
-  const api = { digits, norm, num, money, fmt, qtyText, distance, matchItem, matchParty, triple, parseLine, parseDate, parseText, sum, paid, held, blank, problems, mismatch, twin,
-    openSetup, sealReport, openReport, exportDoc, report, UNITS: ['كيلو', 'حبة', 'ربطة', 'كرتون', 'كيس', 'صندوق'] };
+  const api = { digits, norm, num, money, fmt, qtyText, distance, matchItem, matchParty, triple, parseLine, parseDate, parseText, sum, paid, held, custody, expenses, grand, expenseKind, parseExpense, EXPENSES, blank, problems, mismatch, twin,
+    head, openFile: open, sealFile: seal, openSetup, sealReport, openReport, exportDoc, report, UNITS: ['كيلو', 'حبة', 'ربطة', 'كرتون', 'كيس', 'صندوق'] };
   root.PhoneCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

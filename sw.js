@@ -1,6 +1,6 @@
 // يعمل بلا إنترنت: ملفات التطبيق تُحفظ عند التثبيت، وملفات قراءة الصور (نحو 9 ميغا) مرة واحدة في مخزن منفصل.
 // عند أي تعديل في ملفات التطبيق: زد رقم APP هنا وVERSION في app.js ليصل التحديث إلى الهاتف.
-const APP = 'vegflow-phone-4', OCR = 'vegflow-phone-ocr-7.0.0';
+const APP = 'vegflow-phone-5', OCR = 'vegflow-phone-ocr-7.0.0';
 const FILES = ['./', 'index.html', 'style.css', 'core.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(APP).then(c => Promise.all(FILES.map(async f => {
@@ -14,7 +14,9 @@ self.addEventListener('activate', e => e.waitUntil(
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(hit => hit || fetch(e.request).then(r => {
+  // من مخزني هذا التطبيق وحده: «نسخة المدير» على نفس العنوان وقد تكون بنسخة أخرى
+  const mine = n => caches.open(n).then(c => c.match(e.request, { ignoreSearch: true }));
+  e.respondWith(mine(APP).then(hit => hit || mine(OCR)).then(hit => hit || fetch(e.request).then(r => {
     if (r.ok && url.pathname.includes('/ocr/')) { const copy = r.clone(); e.waitUntil(caches.open(OCR).then(c => c.put(e.request, copy))); }
     return r;
   })));
