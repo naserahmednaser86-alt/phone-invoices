@@ -176,6 +176,8 @@
 
   // ---------------------------------------------------------------- الفاتورة: النواقص والتكرار
   const sum = doc => money((doc.Lines || []).reduce((a, l) => a + (+l.Total || 0), 0));
+  /** المدفوع من فاتورة البيع: كلها أو جزء منها أو لا شيء. */
+  const paid = doc => doc.Kind !== 'sale' ? 0 : doc.Pay === 'full' ? sum(doc) : doc.Pay === 'part' ? money(+doc.PaidPart || 0) : 0;
   const blank = l => !l.Item && !l.Quantity && !l.Price && !l.Total;
 
   function problems(doc) {
@@ -186,6 +188,10 @@
     if (lines.some(l => !String(l.Item || '').trim())) p.push('صنف بلا اسم');
     if (lines.some(l => !(l.Quantity > 0))) p.push('صنف بلا كمية');
     if (lines.some(l => !(l.Total > 0))) p.push('صنف بلا سعر');
+    if (doc.Kind === 'sale' && doc.Pay === 'part') {
+      if (!(paid(doc) > 0)) p.push('اكتب المبلغ المدفوع');
+      else if (paid(doc) > sum(doc)) p.push('المدفوع أكبر من الفاتورة');
+    }
     const r = lines.filter(l => l.Review).length;
     if (r) p.push(r === 1 ? 'سطر يحتاج مراجعتك' : r + ' أسطر تحتاج مراجعتك');
     return p;
@@ -255,13 +261,14 @@
     return {
       Id: doc.Id, Kind: doc.Kind, Date: doc.Date, Number: digits(doc.Number || '').trim(), Party: String(doc.Party || '').trim(), PartyId: doc.PartyId || null,
       Branch: String(doc.Branch || '').trim() || null, PaidFrom: doc.Kind === 'purchase' ? (doc.PaidFrom == null ? 1 : +doc.PaidFrom) : null,
+      PaidFull: doc.Kind === 'sale' && doc.Pay === 'full', Paid: paid(doc), PaidInto: paid(doc) > 0 ? (+doc.PaidInto === 2 ? 2 : 1) : null,
       Notes: String(doc.Notes || '').trim() || null, WrittenTotal: money(+doc.WrittenTotal || 0),
       Lines: doc.Lines.filter(l => !blank(l)).map(l => ({ Item: String(l.Item).trim(), ItemId: l.ItemId || null, Unit: l.Unit || 'كيلو', Quantity: money(l.Quantity), Price: l.Price, Total: money(l.Total) })),
       Photos: photos || []
     };
   }
 
-  const api = { digits, norm, num, money, fmt, qtyText, distance, matchItem, matchParty, triple, parseLine, parseDate, parseText, sum, blank, problems, mismatch, twin,
+  const api = { digits, norm, num, money, fmt, qtyText, distance, matchItem, matchParty, triple, parseLine, parseDate, parseText, sum, paid, blank, problems, mismatch, twin,
     openSetup, sealReport, openReport, exportDoc, UNITS: ['كيلو', 'حبة', 'ربطة', 'كرتون', 'كيس', 'صندوق'] };
   root.PhoneCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

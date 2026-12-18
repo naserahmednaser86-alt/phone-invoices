@@ -115,7 +115,7 @@ function card(d) {
   const tag = arrived(d) ? ['tag', 'وصلت البرنامج ✓'] : p.length ? ['tag warn', 'ناقصة: ' + p[0]] : waiting(d) ? ['tag', 'جاهزة للإرسال'] : ['tag', 'أُرسلت'];
   return h('button', { class: 'card doc', onclick: () => edit(d) },
     h('div', { class: 'row' }, h('b', null, d.Party || (d.Kind === 'sale' ? 'بلا مطعم' : 'بلا مورد')), h('b', { class: 'num' }, C.fmt(C.sum(d)))),
-    h('div', { class: 'row soft' }, h('span', null, kindText(d.Kind) + ' • ', h('span', { class: 'num' }, d.Date), d.Number ? [' • رقم ', h('span', { class: 'num' }, d.Number)] : null), h('span', { class: tag[0] }, tag[1])));
+    h('div', { class: 'row soft' }, h('span', null, kindText(d.Kind) + ' • ', h('span', { class: 'num' }, d.Date), d.Number ? [' • رقم ', h('span', { class: 'num' }, d.Number)] : null, C.paid(d) > 0 ? (C.paid(d) >= C.sum(d) ? ' • مدفوعة' : [' • دُفع ', h('span', { class: 'num' }, C.fmt(C.paid(d)))]) : null), h('span', { class: tag[0] }, tag[1])));
 }
 function home() {
   window.scrollTo(0, 0);
@@ -136,7 +136,7 @@ function home() {
 }
 function create(kind) {
   const now = new Date().toISOString();
-  edit({ Id: crypto.randomUUID(), Kind: kind, Date: today(), DateSet: false, Number: '', Party: '', PartyId: null, Branch: '', PaidFrom: 1, Notes: '', WrittenTotal: 0, Lines: [], PhotoKeys: [], CreatedAt: now, UpdatedAt: now, SentAt: null });
+  edit({ Id: crypto.randomUUID(), Kind: kind, Date: today(), DateSet: false, Number: '', Party: '', PartyId: null, Branch: '', PaidFrom: 1, Pay: '', PaidPart: 0, PaidInto: 1, Notes: '', WrittenTotal: 0, Lines: [], PhotoKeys: [], CreatedAt: now, UpdatedAt: now, SentAt: null });
 }
 
 // ------------------------------------------------------------------ الفاتورة
@@ -210,6 +210,7 @@ function refreshTotals() {
   const diff = C.mismatch(doc), t = C.twin(doc, docs), p = C.problems(doc);
   box.replaceChildren(h('div', { class: 'row' }, h('b', null, 'مجموع الأصناف'), h('b', { class: 'num' }, C.fmt(C.sum(doc)))));
   if (diff) box.append(h('div', { class: 'warn' }, `المجموع ${diff > 0 ? 'أكبر' : 'أقل'} من إجمالي الورقة بـ ${C.fmt(Math.abs(diff))}. راجع الأصناف.`));
+  if (C.paid(doc) > 0) box.append(h('div', { class: 'row soft' }, h('span', null, 'المدفوع'), h('span', { class: 'num' }, C.fmt(C.paid(doc)))), h('div', { class: 'row soft' }, h('span', null, 'الباقي على المطعم'), h('span', { class: 'num' }, C.fmt(Math.max(0, C.money(C.sum(doc) - C.paid(doc)))))));
   if (t) box.append(h('div', { class: 'warn' }, `قد تكون مكررة (${t.why}): ${t.doc.Party || 'بلا اسم'}، `, h('span', { class: 'num' }, t.doc.Date), `، ${C.fmt(C.sum(t.doc))}. إن كانت نفسها فاحذف إحداهما.`));
   if (p.length) box.append(h('div', { class: 'soft gap' }, 'الناقص: ' + p.join('، ')));
 }
@@ -269,6 +270,12 @@ function render() {
       h('details', { open: !!rawText }, h('summary', { class: 'soft' }, 'لصق نص أو تصحيح ما قُرئ'), text, h('button', { class: 'full gap', onclick: () => useText(text.value) }, 'حوّل النص إلى أصناف'))),
     h('div', { class: 'card' }, h('div', { id: 'totals' }),
       field('الإجمالي المكتوب في الورقة (للمطابقة)', h('input', { class: 'n', inputMode: 'decimal', value: doc.WrittenTotal ? C.fmt(doc.WrittenTotal) : '', oninput: bind('WrittenTotal', C.num) })),
+      sale && field('تم الدفع؟', h('select', { onchange: e => { doc.Pay = e.target.value; touch(); render(); } },
+        [['', 'لم يُدفع'], ['full', 'دُفع كاملاً'], ['part', 'دُفع جزء منه']].map(([v, t]) => h('option', { value: v, selected: v === (doc.Pay || '') }, t)))),
+      sale && !!doc.Pay && h('div', { class: 'two' },
+        doc.Pay === 'part' && field('المبلغ المدفوع', h('input', { class: 'n', inputMode: 'decimal', value: doc.PaidPart ? C.fmt(doc.PaidPart) : '', oninput: bind('PaidPart', C.num) })),
+        field('طريقة الدفع', h('select', { onchange: bind('PaidInto', Number) },
+          [[1, 'نقداً (الخزنة)'], [2, 'تحويل بنكي']].map(([v, t]) => h('option', { value: v, selected: v === (doc.PaidInto || 1) }, t))))),
       field('ملاحظة', h('input', { value: doc.Notes, oninput: bind('Notes') }))),
     h('div', { class: 'bar' }, h('div', null, h('button', { class: 'main', onclick: () => history.back() }, 'تم'))));
   refreshTotals();
