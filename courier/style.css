@@ -1,0 +1,16 @@
+:root { --green:#1f5a86; --tint:#e2edf5; }
+@media (prefers-color-scheme: dark) { :root { --green:#2b76ad; --tint:#1d3140; } }
+.row.total { font-weight:700; font-size:18px; border-top:1px solid var(--line); margin-top:6px; padding-top:6px; }
+.row + .row { margin-top:4px; }
+.strong { font-weight:700; font-size:17px; }
+.hero { font-size:34px; font-weight:700; line-height:1.25; }
+.item { display:block; width:100%; text-align:start; font-weight:400; background:none; border:0; border-top:1px solid var(--line); border-radius:0; padding:10px 0; }
+.item:first-child { border-top:0; }
+.seg { display:flex; gap:8px; }
+.seg button { flex:1; padding:8px 4px; }
+.seg button.on { background:var(--green); border-color:var(--green); color:var(--on); }
+.three { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; }
+.three button { padding:8px 4px; }
+.move { display:flex; align-items:center; gap:8px; margin:12px 0; }
+.move b { flex:1; text-align:center; }
+h2 .num { font-weight:400; }
