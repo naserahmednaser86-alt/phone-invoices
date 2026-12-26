@@ -1,6 +1,6 @@
 // يعمل بلا إنترنت. عند أي تعديل في ملفات التطبيق أو في ../core.js و../style.css: زد رقم APP هنا وVERSION في app.js.
-const APP = 'vegflow-manager-1';
-const FILES = ['./', 'index.html', 'style.css', 'core.js', 'app.js', '../core.js', '../style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const APP = 'vegflow-manager-3';
+const FILES = ['./', 'index.html', 'style.css', 'core.js', 'app.js', 'view-core.js', 'view.js', '../core.js', '../style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(APP).then(c => Promise.all(FILES.map(async f => {
     // الرقم في العنوان يمنع الموقع من تسليم نسخة قديمة محفوظة عنده

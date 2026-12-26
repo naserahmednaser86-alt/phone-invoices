@@ -1,7 +1,8 @@
 // واجهة «نسخة المدير». كل شيء على الهاتف في IndexedDB، والخروج الوحيد هو ما يشاركه المدير بنفسه.
+// «شاشة العرض» (view.js) وحدها تتصل بخادم جوجل الخاص بالشركة، لتقرأ ما ينشره البرنامج.
 'use strict';
 const P = PhoneCore, M = ManagerCore, $ = s => document.querySelector(s), app = $('#app');
-const VERSION = 1; // مع رقم APP في sw.js
+const VERSION = 3; // مع رقم APP في sw.js
 let setup = null, link = null, entries = [], month = '', fresh = false, atHome = false;
 
 // ------------------------------------------------------------------ التخزين
@@ -64,9 +65,13 @@ function monthPick() {
   for (const c of setup.Customers) for (const m of c.Months) keys.add(m.Month);
   return select([...keys].filter(k => /^\d{4}-\d\d$/.test(k)).sort().reverse().map(k => [k, k]), month, v => { month = v; paint(); });
 }
+/** زر «شاشة العرض» (view.js): الفواتير والمشتريات والتحصيل كما في البرنامج. */
+const viewCard = () => typeof openView === 'function' && h('button', { class: 'card doc', onclick: () => openView() },
+  h('div', { class: 'row' }, h('b', null, 'شاشة العرض'), h('span', { class: 'tag' }, 'للعرض فقط')), h('div', { class: 'soft' }, 'الفواتير والمشتريات والتحصيل كما في البرنامج، تتحدث وحدها.'));
 function home() {
   if (!setup) return [
     h('header', null, h('h1', null, 'نسخة المدير')),
+    viewCard(),
     h('div', { class: 'card' }, h('b', null, 'الخطوة الأولى: الربط بالبرنامج'),
       h('p', { class: 'soft' }, 'اطلب من صاحب البرنامج «ملف بيانات المدير» و«رمز الربط». احفظ الملف في «الملفات»، ثم افتحه من هنا واكتب الرمز مرة واحدة.'),
       h('button', { class: 'main full', onclick: pickSetup }, 'فتح ملف البيانات'))];
@@ -74,6 +79,7 @@ function home() {
   const busy = s.Couriers.filter(c => c.Left || c.IssuedToday || c.SpentToday);
   return [
     h('header', null, h('h1', null, 'نسخة المدير'), h('button', { class: 'icon', 'aria-label': 'الإعدادات', onclick: () => go(settings) }, '⚙')),
+    viewCard(),
     h('div', { class: 'two' },
       h('button', { class: 'main big', onclick: () => create('transfer') }, 'حوّلت للمندوب'), h('button', { class: 'main big', onclick: () => create('purchases') }, 'مشتريات اليوم'),
       h('button', { class: 'main big', onclick: () => create('payment') }, 'مطعم دفع'), h('button', { class: 'main big', onclick: () => create('bank') }, 'رصيد البنك')),

@@ -3,3 +3,13 @@
 .row + .row { margin-top:4px; }
 .item { display:block; width:100%; text-align:start; font-weight:400; background:none; border:0; border-top:1px solid var(--line); border-radius:0; padding:10px 0; }
 h2 .num { font-weight:400; }
+.tabs { display:flex; gap:6px; margin:4px 0 10px; }
+.tabs button { flex:1; min-width:0; padding:8px 6px; }
+.inv-head { text-align:center; border-bottom:1px solid var(--line); padding-bottom:8px; }
+.inv-head b { font-size:18px; }
+table.lines { width:100%; border-collapse:collapse; margin:12px 0 8px; font-size:14px; }
+table.lines th { text-align:start; color:var(--soft); font-weight:600; border-bottom:1px solid var(--line); padding:6px 4px; }
+table.lines td { border-bottom:1px solid var(--line); padding:7px 4px; vertical-align:top; }
+table.lines td.num, table.lines td.end, table.lines th:not(:first-child) { text-align:end; }
+table.lines td.end { white-space:nowrap; }
+textarea { width:100%; font:inherit; font-size:16px; } /* أقل من 16 يكبّر الآيفون الشاشة عند الكتابة */

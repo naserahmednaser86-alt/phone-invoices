@@ -258,12 +258,19 @@
   }
 
   // ---------------------------------------------------------------- ملفا التبادل: «VFP1» + النوع + معرّف الهاتف (16) + nonce (12) + AES-GCM(gzip(JSON))
-  const HEADER = 21, SETUP = 1, REPORT = 2;
+  // ملف القوائم بالصيغة 2 (النوع 5): نسختان من المحتوى، واحدة بمفتاح الهاتف المحفوظ (للتحديث) وأخرى بمفتاح رمز الربط (أول مرة).
+  // لا المفتاح ولا الرمز داخل الملف. الصيغة 1 (النوع 1) كانت تُفتح بمفتاح من معرّف الهاتف المكتوب في رأسها، فلا تُقبل.
+  const HEADER = 21, SETUP = 1, REPORT = 2, SETUP2 = 5, LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const enc = new TextEncoder(), dec = new TextDecoder();
   const hex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
   async function pipe(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
   async function aes(raw) { return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']); }
-  const setupKey = async id => new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode('VegFlow.Phone.Setup.v1|' + hex(id))));
+  const cleanCode = c => [...digits(String(c || '')).toUpperCase()].filter(x => LETTERS.includes(x)).join('');
+  /** مفتاح رمز الربط لهذا الهاتف (نفس PhonePackage.LinkKey في البرنامج). */
+  async function keyOf(id, code) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(cleanCode(code)), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: id, iterations: 300000 }, base, 256));
+  }
 
   function head(data) {
     if (!data || data.length < HEADER + 28 || dec.decode(data.subarray(0, 4)) !== 'VFP1') throw new Error('هذا الملف ليس من برنامج VegFlow.');
@@ -286,12 +293,27 @@
     out.set(header); out.set(iv, HEADER); out.set(body, HEADER + 12);
     return out;
   }
-  async function openSetup(data) {
+  /** معرّف الهاتف في ملف القوائم (ليُشتق مفتاح رمز الربط)، أو خطأ إن لم يكن ملف قوائم. */
+  function setupId(data) {
     const h = head(data);
-    if (h.kind !== SETUP) throw new Error('هذا ملف فواتير للبرنامج الرئيسي، لا ملف القوائم.');
-    const s = await open(data, await setupKey(h.id));
-    s.IdBytes = Array.from(h.id);
-    return s;
+    if (h.kind === SETUP) throw new Error('ملف القوائم هذا من نسخة أقدم من البرنامج. حدّث البرنامج ثم أصدر الملف من جديد.');
+    if (h.kind !== SETUP2) throw new Error('هذا ملف فواتير للبرنامج الرئيسي، لا ملف القوائم.');
+    return h.id;
+  }
+  /** يفتح ملف القوائم بمفتاح الهاتف المحفوظ أو بمفتاح رمز الربط (أيهما يطابق). */
+  async function openSetup(data, key) {
+    const id = setupId(data), header = data.subarray(0, HEADER);
+    const lenA = data.length >= HEADER + 4 ? new DataView(data.buffer, data.byteOffset + HEADER, 4).getUint32(0, true) : 0;
+    for (const body of [data.subarray(HEADER + 4, HEADER + 4 + lenA), data.subarray(HEADER + 4 + lenA)]) {
+      if (body.length < 28) continue;
+      let plain;
+      try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: body.subarray(0, 12), additionalData: header }, await aes(key), body.subarray(12)); }
+      catch (e) { continue; }
+      const s = JSON.parse(dec.decode(await pipe(new Uint8Array(plain), new DecompressionStream('gzip'))));
+      s.IdBytes = Array.from(id);
+      return s;
+    }
+    throw new Error('رمز الربط غير صحيح، أو الملف لا يطابق هذا الهاتف.');
   }
   const fromB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const sealReport = (setup, report) => seal(REPORT, Uint8Array.from(setup.IdBytes), fromB64(setup.Key), report);
@@ -316,7 +338,7 @@
   const report = (at, docs) => ({ Format: docs.some(d => d.PaidFrom === 0 || (d.Expenses || []).length) ? 3 : docs.some(d => d.PaidInto === 3) ? 2 : 1, CreatedAt: at, Docs: docs });
 
   const api = { digits, norm, num, money, fmt, qtyText, distance, matchItem, matchParty, triple, parseLine, parseDate, parseText, sum, paid, held, custody, expenses, grand, expenseKind, parseExpense, EXPENSES, blank, problems, mismatch, twin,
-    head, openFile: open, sealFile: seal, openSetup, sealReport, openReport, exportDoc, report, UNITS: ['كيلو', 'حبة', 'ربطة', 'كرتون', 'كيس', 'صندوق'] };
+    head, openFile: open, sealFile: seal, setupId, keyOf, cleanCode, fromB64, openSetup, sealReport, openReport, exportDoc, report, UNITS: ['كيلو', 'حبة', 'ربطة', 'كرتون', 'كيس', 'صندوق'] };
   root.PhoneCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

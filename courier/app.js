@@ -1,7 +1,7 @@
 // واجهة «عهدة المندوب». كل شيء على الهاتف في IndexedDB، والخروج الوحيد هو ما يشاركه المندوب بنفسه.
 'use strict';
 const P = PhoneCore, C = CourierCore, $ = s => document.querySelector(s), app = $('#app');
-const VERSION = 1; // مع رقم APP في sw.js
+const VERSION = 2; // مع رقم APP في sw.js
 let entries = [], name = '', backedUp = '', fresh = false, atHome = false;
 
 // ------------------------------------------------------------------ التخزين

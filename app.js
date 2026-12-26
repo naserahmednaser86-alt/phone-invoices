@@ -3,7 +3,7 @@
 'use strict';
 const C = PhoneCore, $ = s => document.querySelector(s), app = $('#app');
 const OCR_CACHE = 'vegflow-phone-ocr-7.0.0';
-const VERSION = 5; // مع رقم APP في sw.js
+const VERSION = 6; // مع رقم APP في sw.js
 let fresh = false, atHome = false;
 const OCR_FILES = ['ocr/tesseract.min.js', 'ocr/worker.min.js', 'ocr/tesseract-core-simd-lstm.wasm.js', 'ocr/ara.traineddata.gz', 'ocr/eng.traineddata.gz'];
 let setup = null, docs = [], doc = null, rawText = '', saveTimer = 0;
@@ -558,7 +558,16 @@ async function readPhotos() {
 // ------------------------------------------------------------------ ملف القوائم
 async function loadSetup(bytes) {
   try {
-    const s = await C.openSetup(bytes);
+    const id = C.setupId(bytes);
+    let s = null;
+    // هاتف مجهَّز: التحديث يُفتح بمفتاحه المحفوظ. أول مرة (أو هاتف أُعيد تجهيزه): رمز الربط من البرنامج، مرة واحدة
+    if (setup && setup.IdBytes && setup.IdBytes.join() === Array.from(id).join()) { try { s = await C.openSetup(bytes, C.fromB64(setup.Key)); } catch (e) { s = null; } }
+    if (!s) {
+      const code = prompt('اكتب رمز الربط الذي يظهر في البرنامج عند تجهيز ملف القوائم (12 خانة). يُكتب مرة واحدة على هذا الهاتف:', '');
+      if (code == null) return;
+      if (C.cleanCode(code).length !== 12) { toast('الرمز 12 خانة. تأكد من كتابته كاملاً.', 5000); return; }
+      s = await C.openSetup(bytes, await C.keyOf(id, code));
+    }
     if (setup && setup.Key !== s.Key && docs.some(waiting) && !confirm('هذا الملف من برنامج آخر غير الذي تستخدمه. هل تتابع؟')) return;
     if (setup && setup.Key === s.Key && s.CreatedAt < setup.CreatedAt) { toast('هذا الملف أقدم من القوائم الموجودة. لم يتغير شيء.', 5000); return; }
     await put('kv', s, 'setup');

@@ -23,7 +23,7 @@
   }
   function setupId(data) {
     const h = P.head(data);
-    if (h.kind === 1) throw new Error('هذا ملف «فواتير الهاتف». اطلب «ملف بيانات المدير».');
+    if (h.kind === 1 || h.kind === 5) throw new Error('هذا ملف «فواتير الهاتف». اطلب «ملف بيانات المدير».');
     if (h.kind !== SETUP) throw new Error('هذا ملف مُرسَل إلى البرنامج، لا ملف البيانات القادم منه.');
     return h.id;
   }
