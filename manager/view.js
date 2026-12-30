@@ -1,6 +1,6 @@
-// «شاشة العرض» داخل نسخة المدير: الفواتير والمشتريات والتحصيل كما في البرنامج، للعرض فقط.
-// تصل عبر خادم جوجل الصغير، مشفّرة بمفتاح هذا الهاتف وحده. لا شيء هنا يغيّر حسابات البرنامج.
-// يستعمل أدوات app.js (h وgo وhead وtoast وN وrow وfield وwhen).
+// «شاشة العرض» داخل نسخة المدير: ما يسمح به صاحب البرنامج من الفواتير والمشتريات والتحصيل، والمطاعم وكشوفها، والموردين،
+// والمخزون، والخزنة، والتقارير. للعرض فقط: تصل عبر خادم جوجل الصغير، مشفّرة بمفتاح هذا الهاتف وحده، ولا شيء هنا يغيّر حسابات البرنامج.
+// يستعمل أدوات app.js (h وgo وtoast وN وrow وfield وwhen وselect) ونصوص view-text.js (T).
 'use strict';
 const VC = ViewCore;
 const VIEW_EVERY = 3 * 60 * 1000;
@@ -28,13 +28,37 @@ async function wipe(why) {
   if (why) toast(why, 8000);
 }
 
+// ------------------------------------------------------------------ اللغة: شاشة العرض وحدها بالعربية أو بالإنجليزية (بقية نسخة المدير عربية)
+/** الشاشة من شاشات العرض: تُرسم باللغة المختارة واتجاهها. */
+const vgo = f => { f.vf = true; go(f); };
+const basePaint = paint;
+// eslint-disable-next-line no-global-assign
+paint = function () {
+  const top = stack.length ? stack[stack.length - 1] : null, en = !!(top && top.vf) && VT.lang() === 'en';
+  document.documentElement.lang = en ? 'en' : 'ar';
+  document.documentElement.dir = en ? 'ltr' : 'rtl';
+  basePaint();
+};
+const T = (s, ...a) => VT.t(s, ...a);
+/** العنوان مع زر الرجوع بالاتجاه الصحيح. */
+const vhead = (title, ...more) => h('header', null, h('button', { class: 'icon', 'aria-label': T('رجوع'), onclick: () => history.back() }, VT.lang() === 'en' ? '←' : '→'), h('h1', null, title), more);
+const vrow = (label, v, cls) => row(T(label), v, cls);
+/**
+ * الأرقام والتواريخ داخل نص عربي تُعرض كما هي (2026-11-30 لا 30-11-2026): بعد حرف عربي تُعامل الأرقام كأرقام عربية فتنقلب الشرطات بينها.
+ * عزلها (LRI…PDI) يبقيها من اليسار إلى اليمين. للعرض فقط، لا لأسماء الملفات.
+ */
+const iso = s => typeof s === 'string' ? s.replace(/\d[\d\-\/:.,]*\d/g, m => '\u2066' + m + '\u2069') : s;
+const TI = (s, ...a) => iso(T(s, ...a));
+/** الاسم بلغة الشاشة. */
+const named = (ar, en) => VT.lang() === 'en' && en ? en : ar || en || '';
+
 // ------------------------------------------------------------------ الوقت
 // وقت الخادم لا وقت الهاتف: ساعة الهاتف قد تختلف
 const serverNow = () => Date.now() + view.skew;
 const ago = iso => {
-  if (!iso) return 'غير معروف';
+  if (!iso) return T('غير معروف');
   const m = Math.round((serverNow() - Date.parse(iso)) / 60000);
-  return m < 1 ? 'الآن' : m < 60 ? `قبل ${m} دقيقة` : m < 1440 ? `قبل ${Math.round(m / 60)} ساعة` : when(iso);
+  return m < 1 ? T('الآن') : m < 60 ? T('قبل {0} دقيقة', m) : m < 1440 ? T('قبل {0} ساعة', Math.round(m / 60)) : when(iso);
 };
 const deskOn = () => !!view.deskSeen && serverNow() - Date.parse(view.deskSeen) < 2 * 60 * 1000;
 const dayOf = d => { const x = new Date(d - d.getTimezoneOffset() * 6e4); return x.toISOString().slice(0, 10); };
@@ -53,14 +77,15 @@ const RANGES = [['today', 'اليوم'], ['yesterday', 'أمس'], ['week', 'آخ
 // ------------------------------------------------------------------ الجلب
 async function loadSnap(bytes) {
   const s = await VC.openSnap(bytesOf(view.link.device), bytesOf(view.link.key), bytes);
-  if (!s) throw new Error('وصل ملف لا يُفتح بمفتاح هذا الهاتف. اطلب رمز ربط جديداً إن تكرر.');
-  if (s.Revoked) { await wipe('أُلغي ربط هذا الهاتف من البرنامج، ومُسحت البيانات منه.'); return null; }
-  if (s.Format !== 1) throw new Error('البيانات من نسخة أحدث من البرنامج. حدّث التطبيق من الإعدادات.');
+  if (!s) throw new Error(T('وصل ملف لا يُفتح بمفتاح هذا الهاتف. اطلب رمز ربط جديداً إن تكرر.'));
+  if (s.Revoked) { await wipe(T('أُلغي ربط هذا الهاتف من البرنامج، ومُسحت البيانات منه.')); return null; }
+  if (s.Format !== 1) throw new Error(T('البيانات من نسخة أحدث من البرنامج. حدّث التطبيق من الإعدادات.'));
   // لقطة أقدم مما عندنا لا تحل محلها (نسخة قديمة من الخادم)
   if (view.snap && Date.parse(s.CreatedAt) < Date.parse(view.snap.CreatedAt)) return view.snap;
   view.snap = s;
   await vput('snap', Array.from(bytes));
-  if (!view.tab || !s.Show[{ invoices: 'Invoices', purchases: 'Purchases', payments: 'Collections' }[view.tab]]) view.tab = s.Show.Invoices ? 'invoices' : s.Show.Purchases ? 'purchases' : 'payments';
+  const tabs = VC.sectionsOf(s);
+  if (!tabs.some(t => t[0] === view.tab)) view.tab = tabs.length ? tabs[0][0] : '';
   return s;
 }
 async function pull(quiet) {
@@ -75,8 +100,8 @@ async function pull(quiet) {
     if (r.bytes) await loadSnap(r.bytes);
   } catch (e) {
     // الخادم لم يعد يقبل هذا الهاتف (خادم جديد في البرنامج): لا تبقى عنده بيانات
-    if (e.code === 'unauthorized') { await wipe('لم يعد هذا الهاتف مربوطاً ببرنامج الشركة، ومُسحت البيانات منه. اطلب رمز ربط جديداً.'); }
-    else { view.error = e.message; if (!quiet) toast(e.message, 6000); }
+    if (e.code === 'unauthorized') { await wipe(T('لم يعد هذا الهاتف مربوطاً ببرنامج الشركة، ومُسحت البيانات منه. اطلب رمز ربط جديداً.')); }
+    else { view.error = T(e.message); if (!quiet) toast(T(e.message), 6000); }
   }
   finally { view.busy = false; if (onView()) later(); }
 }
@@ -100,31 +125,31 @@ async function refreshNow() {
       await new Promise(x => setTimeout(x, 5000));
       await pull(true);
       if (!view.link) return;
-      if (view.snap && view.snap.CreatedAt !== had) { toast('وصلت أحدث البيانات.'); return; }
+      if (view.snap && view.snap.CreatedAt !== had) { toast(T('وصلت أحدث البيانات.')); return; }
       // البرنامج قرأ الطلب (ظهر بعد إرساله، بوقت الخادم). يُنتظر قليلاً لنشره إن تغيّر شيء، ثم: لا جديد
       // «آخر ظهور» يُكتب مرة كل 20 ثانية، وقد يتأخر ظهور الطلب في بحث جوجل: دورة ثانية للبرنامج بعد الطلب
       if (seenAt < 0 && view.deskSeen && Date.parse(view.deskSeen) > asked + 30000) seenAt = i;
-      if (seenAt >= 0 && i - seenAt >= 4) { toast('البيانات محدّثة: لا جديد في البرنامج.'); return; }
+      if (seenAt >= 0 && i - seenAt >= 4) { toast(T('البيانات محدّثة: لا جديد في البرنامج.')); return; }
     }
-    toast(deskOn() ? 'لم يصل رد بعد. حاول بعد قليل.' : 'البرنامج الرئيسي مغلق الآن. تظهر آخر بيانات وصلت.', 6000);
-  } catch (x) { toast(x.message, 6000); }
+    toast(deskOn() ? T('لم يصل رد بعد. حاول بعد قليل.') : T('البرنامج الرئيسي مغلق الآن. تظهر آخر بيانات وصلت.'), 6000);
+  } catch (x) { toast(T(x.message), 6000); }
   finally { refreshing = false; if (onView()) paint(); }
 }
 
 // ------------------------------------------------------------------ الربط
 async function linkWith(text, name) {
   let c;
-  try { c = VC.decodeCode(text); } catch (x) { toast(x.message, 6000); return; }
-  if (Date.now() > c.expires) { toast('انتهت صلاحية رمز الربط (24 ساعة). اطلب رمزاً جديداً.', 6000); return; }
+  try { c = VC.decodeCode(text); } catch (x) { toast(T(x.message), 6000); return; }
+  if (Date.now() > c.expires) { toast(T('انتهت صلاحية رمز الربط (24 ساعة). اطلب رمزاً جديداً.'), 6000); return; }
   const device = crypto.getRandomValues(new Uint8Array(16)), me = await VC.newPhoneKey();
   // يُحفظ الطلب أولاً ثم يُرسل: لا يُستهلك الرمز في البرنامج وليس عند الهاتف مفتاحه
   const pending = { code: text.match(/VFV1\.[A-Za-z0-9_-]+/)[0], device: Array.from(device), jwk: me.jwk, pub: Array.from(me.pub), name, at: Date.now() };
-  try { await vput('pending', pending); } catch (x) { toast('تعذر الحفظ في ذاكرة التطبيق. افتح التطبيق من الشاشة الرئيسية وحاول مرة أخرى.', 8000); return; }
+  try { await vput('pending', pending); } catch (x) { toast(T('تعذر الحفظ في ذاكرة التطبيق. افتح التطبيق من الشاشة الرئيسية وحاول مرة أخرى.'), 8000); return; }
   try { await sendBind(pending); }
   catch (x) {
     // انقطع الاتصال: ربما وصل الطلب. يبقى محفوظاً ويُعاد إرساله بالمفتاح نفسه، والبرنامج يجيب الهاتف نفسه بالرد نفسه
-    if (x.code !== 'network') { await vdel('pending'); toast(x.message, 6000); return; }
-    toast('انقطع الاتصال. يُعاد إرسال الطلب وحده.', 5000);
+    if (x.code !== 'network') { await vdel('pending'); toast(T(x.message), 6000); return; }
+    toast(T('انقطع الاتصال. يُعاد إرسال الطلب وحده.'), 5000);
   }
   view.pending = pending;
   paint();
@@ -147,13 +172,13 @@ async function waitAck() {
       const ack = r && r.bytes && await VC.openAck(c, device, r.bytes, bytesOf(mine.pub));
       if (view.pending !== mine) return;
       if (ack) {
-        if (!ack.Ok) { await vdel('pending'); view.pending = null; toast(ack.Message || 'رُفض الربط. اطلب رمزاً جديداً.', 8000); paint(); return; }
+        if (!ack.Ok) { await vdel('pending'); view.pending = null; toast(ack.Message || T('رُفض الربط. اطلب رمزاً جديداً.'), 8000); paint(); return; }
         const key = await VC.deviceKey(mine.jwk, VC.unb64(ack.Public), c.invite, device);
         view.link = { url: c.url, token: c.token, device: Array.from(device), key: Array.from(key), company: ack.Company || c.company, name: mine.name, at: new Date().toISOString() };
         await vput('link', view.link);
         await vdel('pending');
         view.pending = null;
-        toast('تم الربط. البيانات تصل خلال دقيقة.', 5000);
+        toast(T('تم الربط. البيانات تصل خلال دقيقة.'), 5000);
         paint();
         for (let k = 0; k < 24 && view.link && !view.snap; k++) { await pull(true); if (!view.snap) await new Promise(x => setTimeout(x, 5000)); }
         return;
@@ -170,140 +195,341 @@ async function waitAck() {
   }
 }
 
+// ------------------------------------------------------------------ PDF: يُرسم على الهاتف ويُشارك (واتساب، الملفات…)
+const PAGE_W = 1240, PAGE_H = 1754, EDGE = 70;
+const FONT = '-apple-system, "SF Arabic", "Segoe UI", Tahoma, Arial, sans-serif';
+/**
+ * doc: { rtl, heading: [نص]، title، meta: [[عنوان، قيمة]]، cols: [{ h, w, num }]، rows: [{ cells, tone }]، totals: [خانات]، sums: [[عنوان، قيمة]]، foot }
+ * يُرسم صفحات A4 (الجدول يُكمل في صفحة جديدة بعنوان أعمدته)، ثم VC.pdf.
+ */
+async function makePdf(doc) {
+  const pages = [];
+  let c = null, x = null, y = 0;
+  const rtl = doc.rtl !== false, start = rtl ? PAGE_W - EDGE : EDGE, end = rtl ? EDGE : PAGE_W - EDGE;
+  const font = (px, bold) => `${bold ? '700 ' : ''}${px}px ${FONT}`;
+  function page() {
+    c = document.createElement('canvas'); c.width = PAGE_W; c.height = PAGE_H;
+    x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, PAGE_W, PAGE_H);
+    x.fillStyle = '#111'; x.textBaseline = 'middle';
+    try { x.direction = rtl ? 'rtl' : 'ltr'; } catch (e) { /* متصفح قديم */ }
+    pages.push(c);
+    y = EDGE;
+  }
+  /** نص عند طرف: البداية (يمين في العربي) أو النهاية أو الوسط. يُقصّ بنقاط إن زاد عن العرض. */
+  function put(t, at, align, px, bold, max, color) {
+    t = iso(String(t == null ? '' : t));
+    x.font = font(px, bold);
+    x.fillStyle = color || '#111';
+    if (max) while (t.length > 1 && x.measureText(t).width > max) t = t.slice(0, -2) + '…';
+    x.textAlign = align === 'center' ? 'center' : (align === 'start') === rtl ? 'right' : 'left';
+    x.fillText(t, at, y);
+  }
+  const line = (yy, w) => { x.strokeStyle = '#bbb'; x.lineWidth = w || 1; x.beginPath(); x.moveTo(EDGE, yy); x.lineTo(PAGE_W - EDGE, yy); x.stroke(); };
+  const room = h => { if (y + h > PAGE_H - EDGE - 30) { page(); return true; } return false; };
+  /** الكلمات على أسطر بعرض محدد (حتى max سطر). */
+  function wrap(t, px, bold, width, max) {
+    x.font = font(px, bold);
+    const out = [];
+    let cur = '';
+    for (const w of String(t || '').split(/\s+/)) {
+      const next = cur ? cur + ' ' + w : w;
+      if (x.measureText(next).width <= width || !cur) cur = next; else { out.push(cur); cur = w; }
+    }
+    if (cur) out.push(cur);
+    return out.length > max ? out.slice(0, max - 1).concat(out.slice(max - 1).join(' ')) : out;
+  }
+
+  page();
+  for (const [i, t] of (doc.heading || []).entries()) { y += i ? 30 : 22; put(t, PAGE_W / 2, 'center', i ? 22 : 34, !i, PAGE_W - 2 * EDGE, i ? '#444' : '#111'); y += i ? 6 : 14; }
+  if (doc.title) { y += 34; put(doc.title, PAGE_W / 2, 'center', 30, true); y += 26; }
+  if ((doc.heading || []).length || doc.title) { line(y, 2); y += 22; }
+  for (const [k, v] of doc.meta || []) { room(36); y += 16; put(k, start, 'start', 22, false, 420, '#555'); put(v, rtl ? start - 430 : start + 430, 'start', 22, true, PAGE_W - 2 * EDGE - 440); y += 20; }
+  if ((doc.meta || []).length) y += 14;
+
+  const cols = doc.cols || [];
+  if (cols.length) {
+    const width = PAGE_W - 2 * EDGE, sum = cols.reduce((a, k) => a + (k.w || 1), 0);
+    let at = start;
+    const edges = cols.map(k => { const w = width * (k.w || 1) / sum, e = { from: at, w }; at += rtl ? -w : w; return e; });
+    // العمود في العربي من e.from يساراً بعرضه، وفي الإنجليزي من e.from يميناً. النص من بداية الخانة، والرقم عند نهايتها
+    const cellX = (i, num) => {
+      const e = edges[i], pad = 8;
+      if (rtl) return num ? e.from - e.w + pad : e.from - pad;
+      return num ? e.from + e.w - pad : e.from + pad;
+    };
+    const header = () => {
+      y += 24;
+      cols.forEach((k, i) => put(k.h, cellX(i, k.num), k.num ? 'end' : 'start', 19, true, edges[i].w - 16, '#333'));
+      y += 22; line(y, 1.5); y += 4;
+    };
+    header();
+    const tones = { 1: '#1b5e20', 2: '#8a4b00', 3: '#b3261e', 5: '#777' };
+    const drawRow = (cells, tone, bold) => {
+      const lines = cells.map((t, i) => cols[i].num ? [t] : wrap(t, 20, bold, edges[i].w - 16, 2));
+      const n = Math.max(1, ...lines.map(l => l.length)), hgt = 14 + n * 26;
+      if (room(hgt)) header();
+      const top = y;
+      lines.forEach((l, i) => l.forEach((t, j) => { y = top + 20 + j * 26; put(t, cellX(i, cols[i].num), cols[i].num ? 'end' : 'start', 20, bold, edges[i].w - 16, tones[tone]); }));
+      y = top + hgt; line(y - 4, 0.6);
+    };
+    for (const r of doc.rows || []) drawRow(r.cells, r.tone, r.tone === 4);
+    if (doc.totals) { y += 4; drawRow(doc.totals, 4, true); }
+  }
+  for (const [k, v] of doc.sums || []) { room(40); y += 22; put(k, start, 'start', 24, true); put(v, end, 'end', 24, true); y += 18; }
+  if (doc.foot) for (const t of wrap(doc.foot, 19, false, PAGE_W - 2 * EDGE, 12)) { room(30); y += 28; put(t, start, 'start', 19, false, 0, '#555'); }
+
+  // رقم الصفحة ووقت الإنشاء أسفل كل صفحة
+  const stamp = T('من شاشة العرض — {0}', when(new Date().toISOString()));
+  pages.forEach((p, i) => { c = p; x = p.getContext('2d'); y = PAGE_H - EDGE + 20; put(stamp, start, 'start', 16, false, 0, '#888'); put(`${i + 1} / ${pages.length}`, end, 'end', 16, false, 0, '#888'); });
+  const jpegs = [];
+  for (const p of pages) {
+    const blob = await new Promise(ok => p.toBlob(ok, 'image/jpeg', 0.88));
+    jpegs.push({ jpeg: new Uint8Array(await blob.arrayBuffer()), width: p.width, height: p.height });
+  }
+  return VC.pdf(jpegs);
+}
+let making = false;
+async function sharePdf(doc, name) {
+  if (making) return;
+  making = true;
+  toast(T('جارٍ تجهيز ملف PDF…'));
+  try {
+    const file = new File([await makePdf(doc)], VC.fileName(name) + '.pdf', { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: name });
+    else {
+      const a = h('a', { href: URL.createObjectURL(file), download: file.name });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+  } catch (e) { if (!e || e.name !== 'AbortError') toast(T('تعذر إنشاء ملف PDF.'), 5000); }
+  finally { making = false; }
+}
+const pdfButton = (doc, name) => h('button', { class: 'full gap', onclick: () => sharePdf(doc(), name) }, T('مشاركة PDF'));
+
 // ------------------------------------------------------------------ الشاشات
 let viewOpen = false;
 const onView = () => viewOpen && stack.length && stack[stack.length - 1] === viewScreen;
+viewScreen.vf = true;
 function openView() { go(viewScreen); pull(true); }
 window.addEventListener('popstate', () => { viewOpen = stack.includes(viewScreen); });
+
+/** شريط الأقسام أسفل الشاشة: المسموح بها فقط. */
+function tabBar(tabs) {
+  // القسم المفتوح ظاهر في الشريط حتى لو كان في آخره (الشريط يُسحب جانباً)
+  setTimeout(() => { const on = document.querySelector('.tabbar .on'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'center' }); });
+  return h('nav', { class: 'tabbar', 'aria-label': T('الأقسام') }, tabs.map(([k, , t, ic]) => h('button', { class: view.tab === k ? 'on' : '', 'aria-current': view.tab === k ? 'page' : null,
+    onclick: () => { if (view.tab !== k) { view.tab = k; view.q = ''; paint(); window.scrollTo(0, 0); } } }, h('span', { class: 'ic', 'aria-hidden': 'true' }, ic), h('span', null, T(t)))));
+}
 
 function viewScreen() {
   viewOpen = true;
   if (!view.link) return linkScreen();
   const s = view.snap;
   const status = h('div', { class: 'card' },
-    h('div', { class: 'row' }, h('b', null, view.link.company || 'البرنامج'), h('span', { class: 'tag' + (deskOn() ? '' : ' warn') }, deskOn() ? 'البرنامج مفتوح' : 'البرنامج مغلق')),
-    h('div', { class: 'soft' }, s ? ['آخر تحديث للبيانات: ', N(when(s.CreatedAt))] : 'لم تصل البيانات بعد.'),
-    !deskOn() && view.deskSeen && h('div', { class: 'soft' }, 'آخر ظهور للبرنامج: ', ago(view.deskSeen)),
+    h('div', { class: 'row' }, h('b', null, view.link.company || T('البرنامج')), h('span', { class: 'tag' + (deskOn() ? '' : ' warn') }, deskOn() ? T('البرنامج مفتوح') : T('البرنامج مغلق'))),
+    h('div', { class: 'soft' }, s ? [T('آخر تحديث للبيانات: '), N(when(s.CreatedAt))] : T('لم تصل البيانات بعد.')),
+    !deskOn() && view.deskSeen && h('div', { class: 'soft' }, T('آخر ظهور للبرنامج: '), ago(view.deskSeen)),
     view.error && h('div', { class: 'warn' }, view.error),
-    h('button', { class: 'main full gap', disabled: refreshing, onclick: refreshNow }, refreshing ? 'جارٍ التحديث…' : 'تحديث'));
-  const top = () => head('شاشة العرض', h('button', { class: 'icon', 'aria-label': 'الإعدادات', onclick: () => go(viewSettings) }, '⚙'));
-  if (!s) return [top(), status,
-    h('p', { class: 'soft' }, 'تصل البيانات حين يكون البرنامج الرئيسي مفتوحاً ومتصلاً بالإنترنت.')];
-  const tabs = [['invoices', 'الفواتير', s.Show.Invoices], ['purchases', 'المشتريات', s.Show.Purchases], ['payments', 'التحصيل', s.Show.Collections]].filter(t => t[2]);
-  if (!tabs.length) return [top(), status, h('p', { class: 'soft' }, 'لم يسمح صاحب البرنامج بعرض أي قسم على هذا الهاتف بعد.')];
-  const [from, to] = rangeOf(view.range, s.To);
+    h('button', { class: 'main full gap', disabled: refreshing, onclick: refreshNow }, refreshing ? T('جارٍ التحديث…') : T('تحديث')));
+  const top = () => vhead(T('شاشة العرض'), h('button', { class: 'icon', 'aria-label': T('الإعدادات'), onclick: () => vgo(viewSettings) }, '⚙'));
+  if (!s) return [top(), status, h('p', { class: 'soft' }, T('تصل البيانات حين يكون البرنامج الرئيسي مفتوحاً ومتصلاً بالإنترنت.'))];
+  const tabs = VC.sectionsOf(s);
+  if (!tabs.length) return [top(), status, h('p', { class: 'soft' }, T('لم يسمح صاحب البرنامج بعرض أي قسم على هذا الهاتف بعد.'))];
+  if (!tabs.some(t => t[0] === view.tab)) view.tab = tabs[0][0];
   const box = h('div');
-  const fill = () => box.replaceChildren(...[listOf(s, from, to)].flat(Infinity).filter(x => x instanceof Node));
+  const dated = ['invoices', 'purchases', 'payments'].includes(view.tab);
+  const [from, to] = rangeOf(view.range, s.To);
+  const fill = () => box.replaceChildren(...[dated ? listOf(s, from, to) : sectionOf(s)].flat(Infinity).filter(x => x instanceof Node));
   fill();
+  const search = h('input', { value: view.q, autocomplete: 'off', placeholder: T(PLACEHOLDER[view.tab] || 'بحث'), oninput: e => { view.q = e.target.value; fill(); } });
   return [
     top(), status,
-    h('div', { class: 'tabs' }, tabs.map(([k, t]) => h('button', { class: view.tab === k ? 'main' : '', onclick: () => { view.tab = k; paint(); } }, t))),
-    h('div', { class: 'card' }, h('div', { class: 'two' },
-      field('المدة', select(RANGES.map(([k, t]) => [k, s.To === dayOf(new Date()) || k === 'all' ? t : k === 'week' ? '7 أيام حتى ' + s.To : k === 'month' ? 'شهر ' + s.To.slice(0, 7) : 'يوم ' + rangeOf(k, s.To)[0]]), view.range, v => { view.range = v; paint(); })),
-      field('بحث', h('input', { value: view.q, autocomplete: 'off', placeholder: view.tab === 'purchases' ? 'مورد أو صنف' : 'مطعم أو رقم', oninput: e => { view.q = e.target.value; fill(); } }))),
-      h('p', { class: 'soft' }, 'في الهاتف آخر ', N(String(Math.round((Date.parse(s.To) - Date.parse(s.From)) / 864e5) + 1)), ' يوماً، من ', N(s.From), ' إلى ', N(s.To), '.')),
-    box];
+    dated ? h('div', { class: 'card' }, h('div', { class: 'two' },
+      field(T('المدة'), select(RANGES.map(([k, t]) => [k, s.To === dayOf(new Date()) || k === 'all' ? T(t) : k === 'week' ? T('7 أيام حتى {0}', s.To) : k === 'month' ? T('شهر {0}', s.To.slice(0, 7)) : T('يوم {0}', rangeOf(k, s.To)[0])]), view.range, v => { view.range = v; paint(); })),
+      field(T('بحث'), search)),
+      h('p', { class: 'soft' }, TI('في الهاتف آخر {0} يوماً، من {1} إلى {2}.', Math.round((Date.parse(s.To) - Date.parse(s.From)) / 864e5) + 1, s.From, s.To)))
+      : h('div', { class: 'card' }, field(T('بحث'), search)),
+    box,
+    tabBar(tabs)];
 }
+const PLACEHOLDER = { invoices: 'مطعم أو رقم', payments: 'مطعم أو رقم', purchases: 'مورد أو صنف', customers: 'اسم المطعم', suppliers: 'اسم المورد أو التقرير', stock: 'اسم الصنف', treasury: 'بيان أو مبلغ', reports: 'اسم التقرير' };
 const groupHead = (d, total) => h('h2', { class: 'row' }, h('span', { class: 'num' }, d), N(total));
 
 function listOf(s, from, to) {
   if (view.tab === 'invoices') {
     const list = VC.findInvoices(s, view.q, from, to), t = VC.totals.invoices(list);
-    return [h('div', { class: 'card' }, row('عدد الفواتير', String(t.Count)), row('الإجمالي', t.Total), row('دُفع منها', t.Paid, 'soft'), row('المتبقي من هذه الفواتير', t.Left, 'total'),
-      h('p', { class: 'soft' }, 'لفواتير المدة المعروضة فقط، وليس رصيد المطاعم كاملاً (الرصيد الافتتاحي والدفعات الزائدة في كشف الحساب بالبرنامج).')),
-      list.length ? VC.byDay(list).slice(0, 60).map(g => [groupHead(g.Date, VC.sum(g.Items, i => i.Total)), g.Items.map(i => h('button', { class: 'card doc', onclick: () => go(() => invoiceScreen(i)) },
-        h('div', { class: 'row' }, h('b', null, i.Customer), N(i.Total, 'strong')),
-        h('div', { class: 'row soft' }, h('span', null, h('span', { class: 'num' }, i.Number), i.Branch ? ' • ' + i.Branch : ''), h('span', { class: 'tag' + (i.State === 3 ? ' warn' : '') }, VC.stateText(i)))))])
-        : h('p', { class: 'soft' }, 'لا فواتير بهذا البحث في هذه المدة.')];
+    return [h('div', { class: 'card' }, vrow('عدد الفواتير', String(t.Count)), vrow('الإجمالي', t.Total), vrow('دُفع منها', t.Paid, 'soft'), vrow('المتبقي من هذه الفواتير', t.Left, 'total'),
+      h('p', { class: 'soft' }, T('لفواتير المدة المعروضة فقط، وليس رصيد المطاعم كاملاً (الرصيد الافتتاحي والدفعات الزائدة في كشف الحساب بالبرنامج).'))),
+      list.length ? VC.byDay(list).slice(0, 60).map(g => [groupHead(g.Date, VC.sum(g.Items, i => i.Total)), g.Items.map(i => h('button', { class: 'card doc', onclick: () => vgo(() => invoiceScreen(i)) },
+        h('div', { class: 'row' }, h('b', null, named(i.Customer, i.CustomerEn)), N(i.Total, 'strong')),
+        h('div', { class: 'row soft' }, h('span', null, h('span', { class: 'num' }, i.Number), i.Branch ? ' • ' + i.Branch : ''), h('span', { class: 'tag' + (i.State === 3 ? ' warn' : '') }, T(VC.stateText(i))))))])
+        : h('p', { class: 'soft' }, T('لا فواتير بهذا البحث في هذه المدة.'))];
   }
   if (view.tab === 'purchases') {
     const list = VC.findPurchases(s, view.q, from, to), costs = VC.findCosts(s, view.q, from, to), t = VC.totals.purchases(list, costs);
     const days = VC.byDay([...list, ...costs.map(c => Object.assign({ cost: true }, c))]);
-    return [h('div', { class: 'card' }, row('عدد المشتريات', String(t.Count)), row('المشتريات', t.Total), row('النثريات', t.Costs, 'soft'), row('الإجمالي مع النثريات', VC.money(t.Total + t.Costs), 'total')),
-      days.length ? days.slice(0, 60).map(g => [groupHead(g.Date, VC.sum(g.Items, x => x.cost ? x.Amount : x.Total)), g.Items.filter(x => !x.cost).map(p => h('button', { class: 'card doc', onclick: () => go(() => purchaseScreen(p)) },
+    return [h('div', { class: 'card' }, vrow('عدد المشتريات', String(t.Count)), vrow('المشتريات', t.Total), vrow('النثريات', t.Costs, 'soft'), vrow('الإجمالي مع النثريات', VC.money(t.Total + t.Costs), 'total')),
+      days.length ? days.slice(0, 60).map(g => [groupHead(g.Date, VC.sum(g.Items, x => x.cost ? x.Amount : x.Total)), g.Items.filter(x => !x.cost).map(p => h('button', { class: 'card doc', onclick: () => vgo(() => purchaseScreen(p)) },
         h('div', { class: 'row' }, h('b', null, p.Supplier), N(p.Total, 'strong')),
-        h('div', { class: 'soft' }, p.Lines.slice(0, 3).map(l => l.Item).join('، ') + (p.Lines.length > 3 ? '…' : ''), ' • ', VC.fromText(p)))),
-        g.Items.some(x => x.cost) && h('div', { class: 'card' }, h('b', null, 'نثريات اليوم'), g.Items.filter(x => x.cost).map(c => h('div', { class: 'row soft' },
-          h('span', null, c.Title, c.Supplier ? ' — ' + c.Supplier : '', c.Notes ? ' — ' + c.Notes : '', ' • ', c.FromText), N(c.Amount))))])
-        : h('p', { class: 'soft' }, 'لا مشتريات بهذا البحث في هذه المدة.')];
+        h('div', { class: 'soft' }, p.Lines.slice(0, 3).map(l => named(l.Item, l.ItemEn)).join('، ') + (p.Lines.length > 3 ? '…' : ''), ' • ', T(VC.fromText(p))))),
+        g.Items.some(x => x.cost) && h('div', { class: 'card' }, h('b', null, T('نثريات اليوم')), g.Items.filter(x => x.cost).map(c => h('div', { class: 'row soft' },
+          h('span', null, T(c.Title), c.Supplier ? ' — ' + c.Supplier : '', c.Notes ? ' — ' + c.Notes : '', ' • ', T(c.FromText)), N(c.Amount))))])
+        : h('p', { class: 'soft' }, T('لا مشتريات بهذا البحث في هذه المدة.'))];
   }
   const list = VC.findPayments(s, view.q, from, to), t = VC.totals.payments(list);
-  return [h('div', { class: 'card' }, row('عدد الدفعات', String(t.Count)), row('إجمالي التحصيل', t.Total, 'total'),
-    Object.entries(t.ByMethod).map(([m, v]) => row(m || 'غير ذلك', v, 'soft'))),
+  return [h('div', { class: 'card' }, vrow('عدد الدفعات', String(t.Count)), vrow('إجمالي التحصيل', t.Total, 'total'),
+    Object.entries(t.ByMethod).map(([m, v]) => row(T(m || 'غير ذلك'), v, 'soft'))),
     list.length ? VC.byDay(list).slice(0, 60).map(g => [groupHead(g.Date, VC.sum(g.Items, p => p.Amount)), g.Items.map(p => h('div', { class: 'card' },
       h('div', { class: 'row' }, h('b', null, p.Customer), N(p.Amount, 'strong')),
-      h('div', { class: 'soft' }, VC.methodText(p), p.Courier ? ' • ' + p.Courier : '', p.Invoice ? ['، فاتورة ', h('span', { class: 'num' }, p.Invoice)] : '', p.Reference ? ' • ' + p.Reference : ''),
+      h('div', { class: 'soft' }, T(VC.methodText(p)), p.Courier ? ' • ' + p.Courier : '', p.Invoice ? [T('، فاتورة '), h('span', { class: 'num' }, p.Invoice)] : '', p.Reference ? ' • ' + p.Reference : ''),
       p.Notes && h('div', { class: 'soft' }, p.Notes)))])
-      : h('p', { class: 'soft' }, 'لا تحصيل بهذا البحث في هذه المدة.')];
+      : h('p', { class: 'soft' }, T('لا تحصيل بهذا البحث في هذه المدة.'))];
 }
+
+// ------------------------------------------------------------------ الأقسام الجديدة: من تقارير البرنامج نفسها
+function sectionOf(s) {
+  if (view.tab === 'customers') {
+    const list = VC.statements(s, view.q), all = VC.statements(s, '');
+    const aging = VC.reportsIn(s, 'customers').find(r => r.Key === 'aging');
+    return [h('div', { class: 'card' }, vrow('عدد المطاعم', String(all.length)), vrow('على المطاعم', VC.sum(all, r => r.Balance), 'total'), vrow('منها متأخر', VC.sum(all, r => r.Overdue), 'soft'),
+      aging && h('button', { class: 'full gap', onclick: () => vgo(() => reportScreen(aging)) }, T('أعمار الديون'))),
+      list.length ? list.slice(0, 300).map(r => h('button', { class: 'card doc', onclick: () => vgo(() => reportScreen(r, named(r.Name, r.NameEn))) },
+        h('div', { class: 'row' }, h('b', null, named(r.Name, r.NameEn)), N(r.Balance || 0, 'strong')),
+        r.Overdue > 0 ? h('div', { class: 'row soft' }, h('span', null, T('متأخر')), h('span', { class: 'tag warn' }, N(r.Overdue))) : h('div', { class: 'soft' }, T('لا متأخر'))))
+        : h('p', { class: 'soft' }, T('لا مطعم بهذا الاسم.'))];
+  }
+  const list = VC.reportsIn(s, view.tab).filter(r => !view.q || [r.Title, r.Subtitle, T(r.Title)].some(t => VC.norm(t).includes(VC.norm(view.q))) || VC.findRows(r, view.q).length);
+  if (!list.length) return [h('p', { class: 'soft' }, view.q ? T('لا شيء بهذا البحث.') : T('لا تقارير في هذا القسم بعد.'))];
+  return list.map(r => h('button', { class: 'card doc', onclick: () => vgo(() => reportScreen(r, null, view.q)) },
+    h('div', { class: 'row' }, h('b', null, T(r.Title)), h('span', { class: 'tag' }, T('{0} سطر', r.Rows.length))),
+    r.Subtitle && h('div', { class: 'soft' }, TI(r.Subtitle)),
+    r.Summary.slice(0, 2).map(([k, v]) => h('div', { class: 'row soft' }, h('span', null, T(k)), N(v)))));
+}
+
+/** التقرير كما في البرنامج: الملخص، والجدول (بحث في صفوفه)، والإجمالي، والملاحظة، وPDF. */
+function reportScreen(r, name, q0) {
+  let q = q0 || '';
+  const cols = r.Columns;
+  const cls = (c, i) => [VC.numericColumn(c) ? 'n' : '', !VC.numericColumn(c) && c.Width >= 1.6 ? 'wrap' : ''].join(' ').trim() || null;
+  const body = h('tbody');
+  const fill = () => body.replaceChildren(...VC.findRows(r, q).map(x => h('tr', { class: 't' + x.Tone }, x.Cells.map((t, i) => h('td', { class: cls(cols[i], i) }, VC.numericColumn(cols[i]) ? N(t) : TI(t))))));
+  fill();
+  const title = name ? T(r.Title) + ' — ' + name : T(r.Title);
+  const doc = () => ({
+    rtl: VT.lang() !== 'en', heading: [view.snap.Company && named(view.snap.Company, view.snap.CompanyEn)], title: T(r.Title) + (name ? ' — ' + name : ''),
+    meta: [r.Subtitle && [T('الفترة'), T(r.Subtitle)]].filter(Boolean).concat(r.Summary.map(([k, v]) => [T(k), v])),
+    cols: cols.map(c => ({ h: T(c.Header), w: c.Width, num: VC.numericColumn(c) })),
+    rows: VC.findRows(r, q).map(x => ({ cells: x.Cells.map((t, i) => VC.numericColumn(cols[i]) ? t : T(t)), tone: x.Tone })),
+    totals: r.Totals && r.Totals.Cells.map((t, i) => VC.numericColumn(cols[i]) ? t : T(t)), foot: r.Footnote && T(r.Footnote)
+  });
+  return [vhead(name || T(r.Title)),
+    h('div', { class: 'card' }, name && h('b', null, T(r.Title)), r.Subtitle && h('div', { class: 'soft' }, TI(r.Subtitle)),
+      r.Summary.map(([k, v]) => h('div', { class: 'row' }, h('span', null, T(k)), N(v)))),
+    r.Rows.length > 12 && h('div', { class: 'card' }, field(T('بحث في التقرير'), h('input', { value: q, autocomplete: 'off', oninput: e => { q = e.target.value; fill(); } }))),
+    h('div', { class: 'card scroll' }, h('table', { class: 'rep' },
+      h('thead', null, h('tr', null, cols.map((c, i) => h('th', { class: cls(c, i) }, T(c.Header))))),
+      body,
+      r.Totals && h('tfoot', null, h('tr', { class: 't4' }, r.Totals.Cells.map((t, i) => h('td', { class: cls(cols[i], i) }, VC.numericColumn(cols[i]) ? N(t) : TI(t))))))),
+    !r.Rows.length && h('p', { class: 'soft' }, T('لا حركات في هذه المدة.')),
+    r.Footnote && h('p', { class: 'soft' }, TI(r.Footnote)),
+    pdfButton(doc, title),
+    h('p', { class: 'soft' }, T('للعرض فقط. أي تعديل يكون من البرنامج نفسه.'))];
+}
+
+/** نصوص الفاتورة بلغتها كما تُطبع (0 عربي، 1 إنجليزي، 2 باللغتين). */
+const invText = (lang, ar) => lang === 1 ? VT.en(ar) : lang === 2 ? `${ar} / ${VT.en(ar)}` : ar;
 
 /** الفاتورة كما تُطبع: الشركة، والرقم والتاريخ، والمطعم، والبنود، والمجموع. */
 function invoiceScreen(i) {
-  const s = view.snap, en = i.Language === 1;
-  return [head('فاتورة ' + i.Number),
+  const s = view.snap, en = i.Language === 1, L = ar => invText(i.Language, ar);
+  const doc = () => ({
+    rtl: i.Language !== 1, heading: [en ? s.CompanyEn || s.Company : s.Company, s.Phone, s.Address].filter(Boolean), title: L('فاتورة'),
+    meta: [[L('رقم الفاتورة'), i.Number], i.Manual && [L('رقم الدفتر'), i.Manual], [L('التاريخ'), i.Date], [L('تاريخ الاستحقاق'), i.Due],
+      [L('المطعم'), en ? i.CustomerEn || i.Customer : i.Customer || i.CustomerEn], i.Branch && [L('الفرع'), i.Branch]].filter(Boolean),
+    cols: [{ h: L('الصنف'), w: 2.2 }, { h: L('الكمية'), w: 1, num: true }, { h: L('السعر'), w: 0.9, num: true }, { h: L('المبلغ'), w: 1, num: true }],
+    rows: i.Lines.map(l => ({ cells: [VC.itemName(l, i.Language), P.qtyText(l.Qty) + ' ' + l.Unit, M.fmt(l.Price), M.fmt(l.Total)], tone: 0 })),
+    sums: [[L('الإجمالي'), M.fmt(i.Total)], [L('المدفوع'), M.fmt(i.Paid)], [L('المتبقي'), M.fmt(VC.left(i))]], foot: i.Notes
+  });
+  return [vhead(T('فاتورة') + ' ' + i.Number),
     h('div', { class: 'card inv' },
       h('div', { class: 'inv-head' }, h('b', null, en ? s.CompanyEn || s.Company : s.Company), s.Phone && h('div', { class: 'soft num' }, s.Phone), s.Address && h('div', { class: 'soft' }, s.Address)),
-      h('div', { class: 'row gap' }, h('span', null, 'رقم الفاتورة'), h('b', { class: 'num' }, i.Number)),
-      i.Manual && row('رقم الدفتر', i.Manual, 'soft'),
-      h('div', { class: 'row' }, h('span', null, 'التاريخ'), N(i.Date)),
-      h('div', { class: 'row' }, h('span', null, 'المطعم'), h('b', null, en ? i.CustomerEn || i.Customer : i.Customer || i.CustomerEn)),
-      i.Branch && h('div', { class: 'row' }, h('span', null, 'الفرع'), h('span', null, i.Branch)),
+      h('div', { class: 'row gap' }, h('span', null, T('رقم الفاتورة')), h('b', { class: 'num' }, i.Number)),
+      i.Manual && vrow('رقم الدفتر', i.Manual, 'soft'),
+      h('div', { class: 'row' }, h('span', null, T('التاريخ')), N(i.Date)),
+      h('div', { class: 'row' }, h('span', null, T('المطعم')), h('b', null, en ? i.CustomerEn || i.Customer : i.Customer || i.CustomerEn)),
+      i.Branch && h('div', { class: 'row' }, h('span', null, T('الفرع')), h('span', null, i.Branch)),
       h('table', { class: 'lines' },
-        h('thead', null, h('tr', null, h('th', null, 'الصنف'), h('th', null, 'الكمية'), h('th', null, 'السعر'), h('th', null, 'المبلغ'))),
+        h('thead', null, h('tr', null, h('th', null, T('الصنف')), h('th', null, T('الكمية')), h('th', null, T('السعر')), h('th', null, T('المبلغ')))),
         h('tbody', null, i.Lines.map(l => h('tr', null, h('td', null, VC.itemName(l, i.Language)), h('td', { class: 'end' }, h('span', { class: 'num' }, P.qtyText(l.Qty)), ' ', l.Unit), h('td', { class: 'num' }, M.fmt(l.Price)), h('td', { class: 'num' }, M.fmt(l.Total)))))),
-      !i.Lines.length && h('p', { class: 'soft' }, 'فاتورة بالمجموع فقط (من الدفتر).'),
-      row('الإجمالي', i.Total, 'total'),
-      row('المدفوع', i.Paid, 'soft'), row('المتبقي', VC.left(i), 'soft'),
-      h('div', { class: 'row gap' }, h('span', null, 'الحالة'), h('span', { class: 'tag' + (i.State === 3 ? ' warn' : '') }, VC.stateText(i), i.State === 3 && i.Overdue ? ` (${i.Overdue} يوم)` : '')),
-      h('div', { class: 'row soft' }, h('span', null, 'الحالة في يوم البيانات'), N(s.To)),
-      h('div', { class: 'row soft' }, h('span', null, 'تاريخ الاستحقاق'), N(i.Due)),
+      !i.Lines.length && h('p', { class: 'soft' }, T('فاتورة بالمجموع فقط (من الدفتر).')),
+      vrow('الإجمالي', i.Total, 'total'),
+      vrow('المدفوع', i.Paid, 'soft'), vrow('المتبقي', VC.left(i), 'soft'),
+      h('div', { class: 'row gap' }, h('span', null, T('الحالة')), h('span', { class: 'tag' + (i.State === 3 ? ' warn' : '') }, T(VC.stateText(i)), i.State === 3 && i.Overdue ? ' ' + T('({0} يوم)', i.Overdue) : '')),
+      h('div', { class: 'row soft' }, h('span', null, T('الحالة في يوم البيانات')), N(s.To)),
+      h('div', { class: 'row soft' }, h('span', null, T('تاريخ الاستحقاق')), N(i.Due)),
       i.Notes && h('div', { class: 'soft gap' }, i.Notes)),
-    h('p', { class: 'soft' }, 'للعرض فقط. أي تعديل يكون من البرنامج نفسه.')];
+    pdfButton(doc, T('فاتورة') + ' ' + i.Number + ' ' + (en ? i.CustomerEn || i.Customer : i.Customer)),
+    h('p', { class: 'soft' }, T('للعرض فقط. أي تعديل يكون من البرنامج نفسه.'))];
 }
 
 function purchaseScreen(p) {
-  return [head('مشتريات ' + p.Supplier),
+  const doc = () => ({
+    rtl: VT.lang() !== 'en', heading: [named(view.snap.Company, view.snap.CompanyEn)], title: T('مشتريات') + ' — ' + p.Supplier,
+    meta: [[T('المورد'), p.Supplier], [T('التاريخ'), p.Date], [T('الدفع'), T(VC.fromText(p))]],
+    cols: [{ h: T('الصنف'), w: 2.2 }, { h: T('الكمية'), w: 1, num: true }, { h: T('السعر'), w: 0.9, num: true }, { h: T('المبلغ'), w: 1, num: true }],
+    rows: p.Lines.map(l => ({ cells: [named(l.Item, l.ItemEn) + (l.Note ? ' (' + T('الصافي') + ' ' + l.Note + ')' : ''), P.qtyText(l.Qty) + ' ' + l.Unit, M.fmt(l.Price), M.fmt(l.Total)], tone: 0 })),
+    sums: [[T('الإجمالي'), M.fmt(p.Total)]].concat(p.Costs > 0 ? [[T('نثريات مربوطة بهذا الشراء'), M.fmt(p.Costs)]] : []), foot: p.Notes
+  });
+  return [vhead(T('مشتريات') + ' ' + p.Supplier),
     h('div', { class: 'card inv' },
-      h('div', { class: 'row' }, h('span', null, 'المورد'), h('b', null, p.Supplier)),
-      h('div', { class: 'row' }, h('span', null, 'التاريخ'), N(p.Date)),
-      h('div', { class: 'row' }, h('span', null, 'الدفع'), h('span', null, VC.fromText(p))),
+      h('div', { class: 'row' }, h('span', null, T('المورد')), h('b', null, p.Supplier)),
+      h('div', { class: 'row' }, h('span', null, T('التاريخ')), N(p.Date)),
+      h('div', { class: 'row' }, h('span', null, T('الدفع')), h('span', null, T(VC.fromText(p)))),
       h('table', { class: 'lines' },
-        h('thead', null, h('tr', null, h('th', null, 'الصنف'), h('th', null, 'الكمية'), h('th', null, 'السعر'), h('th', null, 'المبلغ'))),
-        h('tbody', null, p.Lines.map(l => h('tr', null, h('td', null, l.Item, l.Note && h('div', { class: 'soft' }, 'الصافي ', l.Note)), h('td', { class: 'end' }, h('span', { class: 'num' }, P.qtyText(l.Qty)), ' ', l.Unit), h('td', { class: 'num' }, M.fmt(l.Price)), h('td', { class: 'num' }, M.fmt(l.Total)))))),
-      row('الإجمالي', p.Total, 'total'),
-      p.Costs > 0 && row('نثريات مربوطة بهذا الشراء', p.Costs, 'soft'),
+        h('thead', null, h('tr', null, h('th', null, T('الصنف')), h('th', null, T('الكمية')), h('th', null, T('السعر')), h('th', null, T('المبلغ')))),
+        h('tbody', null, p.Lines.map(l => h('tr', null, h('td', null, named(l.Item, l.ItemEn), l.Note && h('div', { class: 'soft' }, T('الصافي'), ' ', l.Note)), h('td', { class: 'end' }, h('span', { class: 'num' }, P.qtyText(l.Qty)), ' ', l.Unit), h('td', { class: 'num' }, M.fmt(l.Price)), h('td', { class: 'num' }, M.fmt(l.Total)))))),
+      vrow('الإجمالي', p.Total, 'total'),
+      p.Costs > 0 && vrow('نثريات مربوطة بهذا الشراء', p.Costs, 'soft'),
       p.Notes && h('div', { class: 'soft gap' }, p.Notes)),
-    h('p', { class: 'soft' }, 'للعرض فقط.')];
+    pdfButton(doc, T('مشتريات') + ' ' + p.Supplier + ' ' + p.Date),
+    h('p', { class: 'soft' }, T('للعرض فقط.'))];
 }
 
 function linkScreen() {
   if (view.pending) {
     waitAck();
-    return [head('ربط شاشة العرض'), h('div', { class: 'card' }, h('b', null, 'بانتظار البرنامج الرئيسي…'),
-      h('p', { class: 'soft' }, 'أُرسل طلب الربط. يكتمل خلال دقيقة إذا كان البرنامج الرئيسي مفتوحاً ومتصلاً بالإنترنت. يمكنك إغلاق التطبيق والعودة لاحقاً.'),
-      h('button', { class: 'bad full gap', onclick: async () => { if (!confirm('إلغاء طلب الربط؟')) return; await vdel('pending'); view.pending = null; paint(); } }, 'إلغاء الطلب'))];
+    return [vhead(T('ربط شاشة العرض')), h('div', { class: 'card' }, h('b', null, T('بانتظار البرنامج الرئيسي…')),
+      h('p', { class: 'soft' }, T('أُرسل طلب الربط. يكتمل خلال دقيقة إذا كان البرنامج الرئيسي مفتوحاً ومتصلاً بالإنترنت. يمكنك إغلاق التطبيق والعودة لاحقاً.')),
+      h('button', { class: 'bad full gap', onclick: async () => { if (!confirm(T('إلغاء طلب الربط؟'))) return; await vdel('pending'); view.pending = null; paint(); } }, T('إلغاء الطلب')))];
   }
-  const box = h('textarea', { rows: 4, dir: 'ltr', autocomplete: 'off', spellcheck: false, placeholder: 'VFV1.…', 'aria-label': 'رمز الربط' });
-  const name = h('input', { value: 'هاتف المدير', autocomplete: 'off', 'aria-label': 'اسم هذا الهاتف' });
-  const paste = async () => { try { box.value = await navigator.clipboard.readText(); } catch (e) { toast('الصق الرمز بالضغط المطوّل على المربع.'); } };
-  return [head('ربط شاشة العرض'),
-    h('div', { class: 'card' }, h('p', { class: 'soft' }, 'اطلب من صاحب البرنامج «رمز ربط شاشة المدير»، وهو صالح مرة واحدة ولمدة يوم. انسخه من الرسالة والصقه هنا.'),
-      field('رمز الربط', box), h('button', { class: 'full gap', onclick: paste }, 'لصق'),
-      field('اسم هذا الهاتف (يراه صاحب البرنامج)', name),
-      h('button', { class: 'main full gap', onclick: e => { e.target.disabled = true; linkWith(box.value, name.value.trim()).finally(() => { e.target.disabled = false; }); } }, 'ربط')),
-    h('p', { class: 'soft' }, 'لا يحتاج الهاتف حساب جوجل. البيانات تصل مشفّرة ولا يفتحها غير هذا الهاتف، وهي للعرض فقط.')];
+  const box = h('textarea', { rows: 4, dir: 'ltr', autocomplete: 'off', spellcheck: false, placeholder: 'VFV1.…', 'aria-label': T('رمز الربط') });
+  const name = h('input', { value: 'هاتف المدير', autocomplete: 'off', 'aria-label': T('اسم هذا الهاتف') });
+  const paste = async () => { try { box.value = await navigator.clipboard.readText(); } catch (e) { toast(T('الصق الرمز بالضغط المطوّل على المربع.')); } };
+  return [vhead(T('ربط شاشة العرض')),
+    h('div', { class: 'card' }, h('p', { class: 'soft' }, T('اطلب من صاحب البرنامج «رمز ربط شاشة المدير»، وهو صالح مرة واحدة ولمدة يوم. انسخه من الرسالة والصقه هنا.')),
+      field(T('رمز الربط'), box), h('button', { class: 'full gap', onclick: paste }, T('لصق')),
+      field(T('اسم هذا الهاتف (يراه صاحب البرنامج)'), name),
+      h('button', { class: 'main full gap', onclick: e => { e.target.disabled = true; linkWith(box.value, name.value.trim()).finally(() => { e.target.disabled = false; }); } }, T('ربط'))),
+    langCard(),
+    h('p', { class: 'soft' }, T('لا يحتاج الهاتف حساب جوجل. البيانات تصل مشفّرة ولا يفتحها غير هذا الهاتف، وهي للعرض فقط.'))];
 }
 
+/** اختيار لغة شاشة العرض (يُحفظ في هذا الهاتف). */
+const langCard = () => h('div', { class: 'card' }, field(T('اللغة'), select([['ar', 'العربية'], ['en', 'English']], VT.lang(), v => { VT.setLang(v); paint(); })));
+
 function viewSettings() {
-  return [head('إعدادات شاشة العرض'),
-    h('div', { class: 'card' }, row('اسم الهاتف', view.link.name || 'هاتف المدير'), h('div', { class: 'row soft' }, h('span', null, 'رُبط في'), N(when(view.link.at))),
-      h('p', { class: 'soft' }, 'التحديث يصل وحده كل 3 دقائق والتطبيق مفتوح، أو بزر «تحديث».')),
+  return [vhead(T('إعدادات شاشة العرض')),
+    langCard(),
+    h('div', { class: 'card' }, vrow('اسم الهاتف', view.link.name || 'هاتف المدير'), h('div', { class: 'row soft' }, h('span', null, T('رُبط في')), N(when(view.link.at))),
+      h('p', { class: 'soft' }, T('التحديث يصل وحده كل 3 دقائق والتطبيق مفتوح، أو بزر «تحديث».'))),
     h('button', { class: 'bad full', onclick: async () => {
-      if (!confirm('مسح شاشة العرض من هذا الهاتف؟ تحتاج بعدها رمز ربط جديداً. البرنامج لا يتأثر.')) return;
-      await wipe('مُسحت شاشة العرض من هذا الهاتف.');
+      if (!confirm(T('مسح شاشة العرض من هذا الهاتف؟ تحتاج بعدها رمز ربط جديداً. البرنامج لا يتأثر.'))) return;
+      await wipe(T('مُسحت شاشة العرض من هذا الهاتف.'));
       history.back();
-    } }, 'مسح الربط من هذا الهاتف')];
+    } }, T('مسح الربط من هذا الهاتف'))];
 }
+linkScreen.vf = viewSettings.vf = true;
 
 // ------------------------------------------------------------------ البداية
 (async () => {

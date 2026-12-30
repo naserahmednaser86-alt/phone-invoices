@@ -159,7 +159,64 @@
   /** اسم الصنف كما يُطبع بلغة الفاتورة. */
   const itemName = (l, language) => language === 1 ? l.ItemEn || l.Item : language === 2 && l.ItemEn && l.ItemEn !== l.Item ? `${l.Item} — ${l.ItemEn}` : l.Item;
 
+  // ---------------------------------------------------------------- الأقسام والتقارير
+  /** أقسام الشاشة: [المفتاح، اسمه في Show، الاسم، الرمز]. هاتف قديم (Show بلا الحقول الجديدة) يرى الثلاثة الأولى فقط. */
+  const SECTIONS = [
+    ['invoices', 'Invoices', 'الفواتير', '🧾'], ['purchases', 'Purchases', 'المشتريات', '🛒'], ['payments', 'Collections', 'التحصيل', '💵'],
+    ['customers', 'Customers', 'المطاعم', '🏪'], ['suppliers', 'Suppliers', 'الموردون', '🚚'], ['stock', 'Stock', 'المخزون', '📦'],
+    ['treasury', 'Treasury', 'الخزنة', '🏦'], ['reports', 'Reports', 'التقارير', '📊']
+  ];
+  const sectionsOf = s => SECTIONS.filter(x => s && s.Show && s.Show[x[1]] === true);
+  const reportsIn = (s, section) => (s.Reports || []).filter(r => r.Section === section);
+  /** كشوف المطاعم، الأكبر رصيداً أولاً، وبحث بالاسم بالعربي أو بالإنجليزي. */
+  function statements(s, q) {
+    const k = norm(q);
+    return reportsIn(s, 'customers').filter(r => r.Key === 'statement' && (!k || norm(r.Name).includes(k) || norm(r.NameEn).includes(k)))
+      .sort((a, b) => (b.Balance || 0) - (a.Balance || 0) || String(a.Name).localeCompare(String(b.Name), 'ar'));
+  }
+  /** صفوف التقرير التي فيها نص البحث (في أي خانة). */
+  function findRows(r, q) {
+    const k = norm(q), digits = P.digits(String(q || '')).trim();
+    return !k ? r.Rows : r.Rows.filter(x => x.Cells.some(c => norm(c).includes(k) || (digits && String(c).includes(digits))));
+  }
+  /** الأعمدة الرقمية (مبلغ، كمية، عدد، نسبة) تُحاذى للنهاية. */
+  const numericColumn = c => c.Kind === 1 || c.Kind === 2 || c.Kind === 4 || c.Kind === 5;
+
+  // ---------------------------------------------------------------- PDF
+  /**
+   * ملف PDF من صور صفحات (JPEG) بلا أي مكتبة: كل صفحة صورة بعرض A4. الكتابة العربية ترسمها الشاشة نفسها (canvas)، فتظهر كما في الهاتف.
+   * pages: [{ jpeg: Uint8Array, width, height }] بالبكسل.
+   */
+  function pdf(pages) {
+    if (!pages || !pages.length) throw new Error('لا صفحات');
+    const parts = [], offsets = [];
+    let size = 0;
+    const add = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); size += b.length; };
+    const obj = (id, ...body) => { offsets[id] = size; add(`${id} 0 obj\n`); body.forEach(add); add('\nendobj\n'); };
+    add('%PDF-1.4\n'); add(new Uint8Array([37, 226, 227, 207, 211, 10]));
+    const W = 595.28, kids = pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ');
+    obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+    obj(2, `<< /Type /Pages /Count ${pages.length} /Kids [${kids}] >>`);
+    pages.forEach((p, i) => {
+      const id = 3 + i * 3, H = Math.round(W * p.height / p.width * 100) / 100;
+      const draw = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+      obj(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>`);
+      obj(id + 1, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+      obj(id + 2, `<< /Type /XObject /Subtype /Image /Width ${p.width} /Height ${p.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpeg.length} >>\nstream\n`, p.jpeg, '\nendstream');
+    });
+    const count = 3 + pages.length * 3, xref = size;
+    add(`xref\n0 ${count}\n0000000000 65535 f \n` + offsets.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join(''));
+    add(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const b of parts) { out.set(b, at); at += b.length; }
+    return out;
+  }
+  /** اسم ملف بلا محارف ممنوعة في الهاتف أو في ويندوز. */
+  const fileName = s => String(s || 'VegFlow').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80) || 'VegFlow';
+
   const api = {
+    norm, SECTIONS, sectionsOf, reportsIn, statements, findRows, numericColumn, pdf, fileName,
     SNAPSHOT, BIND, ACK, REQUEST, hex, b64, unb64, decodeCode, inviteKey, newPhoneKey, deviceKey, bindName, ackName, snapName, bindFile, openAck, openSnap, requestFile, openAs,
     call, put, get, money, sum, METHODS, PAID_FROM, STATES, stateText, methodText, fromText, left, findInvoices, findPurchases, findCosts, findPayments, totals, byDay, itemName
   };

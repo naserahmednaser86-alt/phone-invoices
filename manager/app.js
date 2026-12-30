@@ -2,7 +2,7 @@
 // «شاشة العرض» (view.js) وحدها تتصل بخادم جوجل الخاص بالشركة، لتقرأ ما ينشره البرنامج.
 'use strict';
 const P = PhoneCore, M = ManagerCore, $ = s => document.querySelector(s), app = $('#app');
-const VERSION = 3; // مع رقم APP في sw.js
+const VERSION = 5; // مع رقم APP في sw.js
 let setup = null, link = null, entries = [], month = '', fresh = false, atHome = false;
 
 // ------------------------------------------------------------------ التخزين
@@ -56,7 +56,11 @@ function paint() {
   app.replaceChildren(...view().flat(9).filter(k => k != null && k !== false));
 }
 function go(view) { stack.push(view); history.pushState({ n: stack.length }, ''); paint(); window.scrollTo(0, 0); }
-window.addEventListener('popstate', () => { stack.pop(); paint(); window.scrollTo(0, 0); });
+// الجرد يُحفظ بعد توقف الكتابة بقليل: الرجوع أو إخفاء التطبيق يحفظ آخر رقم أولاً (قبل أي إعادة تحميل)
+let flushCount = null;
+const flush = () => { const f = flushCount; flushCount = null; return Promise.resolve(f && f()); };
+window.addEventListener('popstate', () => { flush().finally(() => { stack.pop(); paint(); window.scrollTo(0, 0); }); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && flushCount) { const f = flushCount; f(); } });
 const head = (title, ...more) => h('header', null, h('button', { class: 'icon', 'aria-label': 'رجوع', onclick: () => history.back() }, '→'), h('h1', null, title), more);
 
 // ------------------------------------------------------------------ الشاشة الأولى
@@ -65,9 +69,9 @@ function monthPick() {
   for (const c of setup.Customers) for (const m of c.Months) keys.add(m.Month);
   return select([...keys].filter(k => /^\d{4}-\d\d$/.test(k)).sort().reverse().map(k => [k, k]), month, v => { month = v; paint(); });
 }
-/** زر «شاشة العرض» (view.js): الفواتير والمشتريات والتحصيل كما في البرنامج. */
+/** زر «شاشة العرض» (view.js): ما يسمح به صاحب البرنامج من أقسامه، كما في البرنامج. */
 const viewCard = () => typeof openView === 'function' && h('button', { class: 'card doc', onclick: () => openView() },
-  h('div', { class: 'row' }, h('b', null, 'شاشة العرض'), h('span', { class: 'tag' }, 'للعرض فقط')), h('div', { class: 'soft' }, 'الفواتير والمشتريات والتحصيل كما في البرنامج، تتحدث وحدها.'));
+  h('div', { class: 'row' }, h('b', null, 'شاشة العرض'), h('span', { class: 'tag' }, 'للعرض فقط')), h('div', { class: 'soft' }, 'ما يسمح به صاحب البرنامج: الفواتير والمشتريات والتحصيل، والمطاعم وكشوفها، والمخزون، والخزنة، والتقارير. تتحدث وحدها.'));
 function home() {
   if (!setup) return [
     h('header', null, h('h1', null, 'نسخة المدير')),
@@ -83,6 +87,7 @@ function home() {
     h('div', { class: 'two' },
       h('button', { class: 'main big', onclick: () => create('transfer') }, 'حوّلت للمندوب'), h('button', { class: 'main big', onclick: () => create('purchases') }, 'مشتريات اليوم'),
       h('button', { class: 'main big', onclick: () => create('payment') }, 'مطعم دفع'), h('button', { class: 'main big', onclick: () => create('bank') }, 'رصيد البنك')),
+    countCard(),
     h('h2', null, 'اليوم ', N(today())),
     h('div', { class: 'card' }, row('حُوّل للمندوب', s.Today.Issued), row('إجمالي المشتريات', s.Today.Spent), row('المتبقي مع المندوبين', s.Today.Left, 'total'),
       busy.map(c => h('button', { class: 'item', onclick: () => go(() => courierView(c.Id)) }, h('div', { class: 'row' }, h('b', null, c.Name), N(c.Left, 'strong')),
@@ -104,6 +109,75 @@ function home() {
   ];
 }
 const when = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+
+// ------------------------------------------------------------------ الجرد: ما في المخزن فعلاً. لا يظهر هنا رصيد البرنامج، فيُعدّ كل صنف حقاً
+const openCount = () => entries.find(e => e.Kind === 'count' && !e.Done && !M.arrived(setup, e));
+function countCard() {
+  const now = openCount();
+  return h('button', { class: 'full gap', onclick: () => now ? countView(now) : create('count') },
+    now ? `متابعة الجرد (عُدّ ${M.counted(now).length} صنف)` : 'جرد المخزن');
+}
+let countQuery = '';
+function countView(source) {
+  const e = { ...source, Lines: [...(source.Lines || [])] }, items = setup.Items || [];
+  const arrived = M.arrived(setup, e), locked = arrived || !!e.SentAt;
+  const qty = new Map(e.Lines.map(l => [l.ItemId, l.Quantity]));
+  let timer, known = entries.some(x => x.Id === e.Id);
+  const keep = async () => {
+    e.Lines = [...qty].filter(([, q]) => q != null).map(([ItemId, Quantity]) => ({ ItemId, Quantity }));
+    e.UpdatedAt = new Date().toISOString();
+    try { await put('entries', { ...e, Lines: [...e.Lines] }); } catch (x) { toast('تعذر الحفظ: ذاكرة الهاتف ممتلئة.', 6000); return; }
+    entries = [...entries.filter(x => x.Id !== e.Id), { ...e }];
+    known = true;
+    done.textContent = `عُدّ ${e.Lines.length} من ${items.length} صنف`;
+    if (atHome) paint(); // حُفظ بعد الرجوع: الشاشة الأولى تعرض العدد الصحيح
+  };
+  const later = () => { clearTimeout(timer); timer = setTimeout(() => { timer = null; flushCount = null; keep(); }, 400); flushCount = () => { clearTimeout(timer); timer = null; return keep(); }; };
+  const done = h('div', { class: 'soft' }, `عُدّ ${qty.size} من ${items.length} صنف`);
+  const box = h('div');
+  const unit = id => (items.find(i => i.Id === id) || {}).Unit || '';
+  const name = id => (items.find(i => i.Id === id) || {}).Name || 'صنف لم يعد في البرنامج';
+  const fill = () => {
+    const q = P.norm(countQuery);
+    const list = items.filter(i => !q || P.norm(i.Name).includes(q));
+    box.replaceChildren(...(list.length ? list.map(i => h('div', { class: 'row count' }, h('label', { for: 'c-' + i.Id }, i.Name, ' ', h('span', { class: 'soft' }, i.Unit)),
+      h('input', { id: 'c-' + i.Id, class: 'n', inputMode: 'decimal', autocomplete: 'off', placeholder: '—', value: qty.has(i.Id) ? M.fmt(qty.get(i.Id)).replace(/\.?0+$/, '') : '',
+        oninput: x => { const v = P.digits(x.target.value); if (/\d/.test(v)) qty.set(i.Id, M.money(P.num(v))); else qty.delete(i.Id); later(); } }))) : [h('p', { class: 'soft' }, 'لا يوجد صنف بهذا الاسم.')]));
+  };
+  const finish = async () => {
+    clearTimeout(timer); flushCount = null;
+    if (!qty.size) { toast('اكتب عدد صنف واحد على الأقل.'); return; }
+    if (!/^\d{4}-\d\d-\d\d$/.test(e.Date || '')) { toast('اكتب تاريخ الجرد.'); return; }
+    if (!confirm(`انتهيت من العدّ؟ عُدّ ${qty.size} صنف. ما تركته فارغاً لا يتغير في البرنامج.`)) return;
+    e.Done = true;
+    await keep();
+    history.back();
+    toast('الجرد جاهز. اضغط «إرسال للبرنامج».', 5000);
+  };
+  const remove = async () => {
+    if (!confirm(e.SentAt ? 'حذف هذا الجرد من الهاتف؟ أُرسل من قبل، وما اعتمده البرنامج لا يتأثر.' : 'حذف هذا الجرد من الهاتف؟')) return;
+    clearTimeout(timer); flushCount = null;
+    await store('entries', 'readwrite', o => o.delete(e.Id));
+    entries = entries.filter(x => x.Id !== e.Id);
+    history.back();
+  };
+  go(() => {
+    if (locked) return [head('جرد المخزن'), h('div', { class: 'warn' }, arrived ? 'اعتمده البرنامج. الإلغاء يكون من البرنامج نفسه.'
+        : 'أُرسل للبرنامج، فلا يُعدَّل هنا. إن احتجت تصحيحاً فاحذفه وابدأ جرداً جديداً، وإن كان البرنامج اعتمده فألغِه من البرنامج أولاً.'),
+      h('div', { class: 'card' }, row('التاريخ', e.Date), e.By && row('من عدّ', e.By), e.Lines.map(l => row(name(l.ItemId), `${M.fmt(l.Quantity).replace(/\.?0+$/, '') || '0'} ${unit(l.ItemId)}`, 'soft'))),
+      h('button', { class: 'bad full', onclick: remove }, 'حذف من الهاتف')];
+    if (!items.length) return [head('جرد المخزن'), h('div', { class: 'warn' }, 'ملف البيانات لا يحوي الأصناف. اطلب من صاحب البرنامج «ملف بيانات المدير» جديداً.')];
+    fill();
+    return [head('جرد المخزن', known && h('button', { class: 'bad', onclick: remove }, 'حذف')),
+      h('div', { class: 'card' },
+        h('div', { class: 'two' }, field('تاريخ الجرد', h('input', { type: 'date', value: e.Date, max: today(), onchange: x => { e.Date = x.target.value; later(); } })),
+          field('من عدّ (اختياري)', h('input', { value: e.By || '', autocomplete: 'off', oninput: x => { e.By = x.target.value; later(); } }))),
+        h('p', { class: 'soft' }, 'اكتب ما تعدّه فعلاً بوحدة كل صنف. الصنف الذي تتركه فارغاً لا يتغير، و0 يعني لا يوجد منه شيء. يُحفظ وحده أولاً بأول.'),
+        field('بحث', h('input', { value: countQuery, autocomplete: 'off', oninput: x => { countQuery = x.target.value; fill(); } })), done),
+      h('div', { class: 'card' }, box),
+      h('div', { class: 'bar' }, h('div', null, h('button', { class: 'main', onclick: finish }, 'انتهيت من العدّ')))];
+  });
+}
 
 // ------------------------------------------------------------------ المندوب
 function courierView(id) {
@@ -146,9 +220,12 @@ function customerView(id) {
 
 // ------------------------------------------------------------------ التسجيل
 const describe = e => e.Kind === 'transfer' ? `إلى ${courier(e.CourierId)} من ${(M.SOURCES.find(s => s[0] === +e.From) || [0, '؟'])[1]}`
+  : e.Kind === 'count' ? `${M.counted(e).length} صنف${e.By ? ' • ' + e.By : ''}`
   : e.Kind === 'payment' ? `${customer(e.CustomerId)}، ${e.Into === 3 ? 'مع ' + courier(e.CourierId) : e.Into === 2 ? 'وصلت البنك' : 'وصلت الخزنة'}`
     : e.Kind === 'purchases' ? (e.CourierId ? courier(e.CourierId) : 'من غير العُهد') : e.Kind === 'month' ? customer(e.CustomerId) : 'كما في البنك';
+const amountOf = (e, cls) => e.Kind === 'count' ? h('span', { class: 'tag' }, e.Done ? 'جاهز' : 'لم ينتهِ') : N(e.Amount, cls);
 function create(kind, preset) {
+  if (kind === 'count') { const now = new Date().toISOString(); countView({ Id: crypto.randomUUID(), Kind: 'count', Date: today(), Amount: 0, Lines: [], By: '', Notes: '', Done: false, CreatedAt: now, UpdatedAt: now, SentAt: null }); return; }
   const now = new Date().toISOString(), only = setup.Couriers.length === 1 ? setup.Couriers[0].Id : undefined;
   edit(Object.assign({ Id: crypto.randomUUID(), Kind: kind, Date: kind === 'month' ? month : today(), Amount: null, CourierId: kind === 'transfer' || kind === 'purchases' ? only : undefined, CustomerId: undefined, From: 0, Into: 0, Notes: '', CreatedAt: now, UpdatedAt: now, SentAt: null }, preset));
 }
@@ -214,7 +291,7 @@ function edit(source) {
 function log() {
   const list = [...entries].sort((a, b) => b.Date.localeCompare(a.Date) || b.CreatedAt.localeCompare(a.CreatedAt));
   const tag = e => !M.waiting(setup, e) ? (M.arrived(setup, e) ? 'وصلت البرنامج ✓' : 'أُرسلت') : 'لم تُرسل';
-  return [head('ما سجّلته'), list.length ? list.slice(0, 300).map(e => h('button', { class: 'card doc', onclick: () => edit(e) }, h('div', { class: 'row' }, h('b', null, M.KINDS[e.Kind]), N(e.Amount, 'strong')),
+  return [head('ما سجّلته'), list.length ? list.slice(0, 300).map(e => h('button', { class: 'card doc', onclick: () => e.Kind === 'count' ? countView(e) : edit(e) }, h('div', { class: 'row' }, h('b', null, M.KINDS[e.Kind]), amountOf(e, 'strong')),
     h('div', { class: 'row soft' }, h('span', null, describe(e), ' • ', N(e.Kind === 'month' ? M.monthOf(e.Date) : e.Date)), h('span', { class: 'tag' }, tag(e))))) : h('p', { class: 'soft' }, 'لم تسجّل شيئاً بعد.')];
 }
 
@@ -239,7 +316,7 @@ async function send(list) {
   const save = () => { const a = h('a', { href: URL.createObjectURL(file), download: name }); document.body.append(a); a.click(); a.remove(); saved.hidden = false; };
   const can = !!(navigator.canShare && navigator.canShare({ files: [file] }));
   go(() => [head('إرسال للبرنامج'),
-    h('div', { class: 'card' }, h('b', null, `عدد العمليات: ${list.length}`), list.map(e => h('div', { class: 'row soft' }, h('span', null, `${M.KINDS[e.Kind]} • ${describe(e)}`), N(e.Amount))),
+    h('div', { class: 'card' }, h('b', null, `عدد العمليات: ${list.length}`), list.map(e => h('div', { class: 'row soft' }, h('span', null, `${M.KINDS[e.Kind]} • ${describe(e)}`), amountOf(e))),
       h('p', { class: 'soft' }, 'الملف مشفّر ولا يفتحه إلا البرنامج. اختر «واتساب» ثم صاحب البرنامج.'),
       can && h('button', { class: 'main full', onclick: share }, 'إرسال على واتساب'),
       h('button', { class: 'full gap' + (can ? '' : ' main'), onclick: save }, 'حفظ الملف على الهاتف'), saved)]);

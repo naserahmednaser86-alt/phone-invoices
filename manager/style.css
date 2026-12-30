@@ -13,3 +13,23 @@ table.lines td { border-bottom:1px solid var(--line); padding:7px 4px; vertical-
 table.lines td.num, table.lines td.end, table.lines th:not(:first-child) { text-align:end; }
 table.lines td.end { white-space:nowrap; }
 textarea { width:100%; font:inherit; font-size:16px; } /* أقل من 16 يكبّر الآيفون الشاشة عند الكتابة */
+.row.count { align-items:center; gap:10px; padding:6px 0; border-top:1px solid var(--line); }
+.row.count label { flex:1; margin:0; }
+.row.count input { width:110px; flex:none; }
+/* شاشة العرض: شريط الأقسام أسفل الشاشة، وجداول التقارير */
+.tabbar { position:fixed; left:0; right:0; bottom:0; z-index:5; display:flex; gap:2px; overflow-x:auto; background:var(--card); border-top:1px solid var(--line); padding:6px 6px calc(env(safe-area-inset-bottom) + 6px); scrollbar-width:none; }
+.tabbar::-webkit-scrollbar { display:none; }
+.tabbar button { flex:1 0 auto; min-width:66px; min-height:54px; border:0; border-radius:10px; background:none; font-size:12px; font-weight:600; padding:4px 6px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; color:var(--soft); }
+.tabbar button.on { background:var(--tint); color:var(--green); }
+.tabbar .ic { font-size:20px; line-height:1; }
+.scroll { overflow-x:auto; padding:6px; }
+table.rep { border-collapse:collapse; font-size:13px; min-width:100%; }
+table.rep th, table.rep td { padding:7px 6px; border-bottom:1px solid var(--line); text-align:start; white-space:nowrap; vertical-align:top; }
+table.rep th { color:var(--soft); font-weight:600; }
+table.rep .n { text-align:end; }
+table.rep td.wrap { white-space:normal; min-width:150px; }
+table.rep tr.t1 td { color:var(--green); }
+table.rep tr.t2 td { color:var(--warn); }
+table.rep tr.t3 td { color:var(--bad); }
+table.rep tr.t4 td { font-weight:700; border-top:2px solid var(--line); }
+table.rep tr.t5 td { color:var(--soft); }

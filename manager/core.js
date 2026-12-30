@@ -6,7 +6,7 @@
   const money = n => { const v = Math.round((Math.abs(n || 0) + Number.EPSILON) * 1000) / 1000; return n < 0 ? -v || 0 : v; };
   const fmt = n => money(n).toFixed(3);
   const sum = (list, f) => money(list.reduce((a, x) => a + f(x), 0));
-  const KINDS = { transfer: 'تحويل للمندوب', payment: 'دفعة من مطعم', bank: 'رصيد البنك', purchases: 'مشتريات اليوم', month: 'إجمالي مطعم عن شهر' };
+  const KINDS = { transfer: 'تحويل للمندوب', payment: 'دفعة من مطعم', bank: 'رصيد البنك', purchases: 'مشتريات اليوم', month: 'إجمالي مطعم عن شهر', count: 'جرد المخزن' };
   const SOURCES = [[1, 'الخزنة'], [2, 'البنك'], [3, 'مال صاحب الشركة']];
   const isReading = e => e.Kind === 'bank' || e.Kind === 'purchases' || e.Kind === 'month';
   const at = t => Date.parse(t) || 0;
@@ -33,18 +33,29 @@
     if (s.Format !== 1) throw new Error('الملف من نسخة أحدث من البرنامج. حدّث التطبيق أولاً.');
     return s;
   }
-  const exportEntry = e => ({
+  /** أصناف الجرد التي كُتب لها رقم. الفارغ لم يُعدّ، فلا يُرسل ولا يتغير في البرنامج. */
+  const counted = e => (e.Lines || []).filter(l => l && l.ItemId && l.Quantity != null && isFinite(l.Quantity));
+  const exportEntry = e => e.Kind === 'count' ? {
+    Id: e.Id, Kind: 'count', Date: e.Date, Amount: 0, CourierId: null, CustomerId: null, From: 0, Into: 0, Notes: String(e.Notes || '').trim() || null,
+    Lines: counted(e).map(l => ({ ItemId: l.ItemId, Quantity: money(l.Quantity) })), By: String(e.By || '').trim() || null, UpdatedAt: e.UpdatedAt
+  } : {
     Id: e.Id, Kind: e.Kind, Date: e.Kind === 'month' ? monthOf(e.Date) + '-01' : e.Date, Amount: money(e.Amount),
     CourierId: e.Kind === 'transfer' || e.Kind === 'purchases' || (e.Kind === 'payment' && e.Into === 3) ? e.CourierId || null : null,
     CustomerId: e.Kind === 'payment' || e.Kind === 'month' ? e.CustomerId || null : null,
     From: e.Kind === 'transfer' ? +e.From || 0 : 0, Into: e.Kind === 'payment' ? +e.Into || 0 : 0, Notes: String(e.Notes || '').trim() || null, UpdatedAt: e.UpdatedAt
-  });
+  };
   const sealReport = (id, key, now, entries) => P.sealFile(REPORT, id, key, { Format: 1, CreatedAt: now, Entries: entries.map(exportEntry) });
 
   // ---------------------------------------------------------------- العملية: النواقص والحالة
   function problems(e) {
     const p = [];
     if (!/^\d{4}-\d\d(-\d\d)?$/.test(e.Date || '')) p.push(e.Kind === 'month' ? 'اختر الشهر' : 'اكتب التاريخ');
+    if (e.Kind === 'count') {
+      if (!counted(e).length) p.push('اكتب عدد صنف واحد على الأقل');
+      if (counted(e).some(l => l.Quantity < 0)) p.push('الكمية لا تكون سالبة');
+      if (!e.Done) p.push('لم تنتهِ من العدّ بعد');
+      return p;
+    }
     if (e.Kind === 'transfer' && !e.CourierId) p.push('اختر المندوب');
     if (e.Kind === 'transfer' && !+e.From) p.push('اختر من أين حُوّل');
     if ((e.Kind === 'payment' || e.Kind === 'month') && !e.CustomerId) p.push('اختر المطعم');
@@ -138,7 +149,7 @@
     return L.join('\n');
   }
 
-  const api = { KINDS, SOURCES, money, fmt, amount, monthOf, isReading, cleanCode, keyOf, setupId, openSetup, sealReport, exportEntry, problems, arrived, waiting, summary, text };
+  const api = { KINDS, SOURCES, money, fmt, amount, monthOf, isReading, counted, cleanCode, keyOf, setupId, openSetup, sealReport, exportEntry, problems, arrived, waiting, summary, text };
   root.ManagerCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
