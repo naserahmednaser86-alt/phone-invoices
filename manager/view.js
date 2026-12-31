@@ -1,5 +1,6 @@
 // «شاشة العرض» داخل نسخة المدير: ما يسمح به صاحب البرنامج من الفواتير والمشتريات والتحصيل، والمطاعم وكشوفها، والموردين،
-// والمخزون، والخزنة، والتقارير. للعرض فقط: تصل عبر خادم جوجل الصغير، مشفّرة بمفتاح هذا الهاتف وحده، ولا شيء هنا يغيّر حسابات البرنامج.
+// والمخزون، والخزنة، والتقارير. تصل عبر خادم جوجل الصغير، مشفّرة بمفتاح هذا الهاتف وحده. لا يغيّر الهاتف حسابات البرنامج
+// إلا «تسجيل تحصيل» و«تسجيل مصروف» لهاتف أعطاه صاحب البرنامج صلاحيتهما (يسجّلهما البرنامج بقواعده نفسها).
 // يستعمل أدوات app.js (h وgo وtoast وN وrow وfield وwhen وselect) ونصوص view-text.js (T).
 'use strict';
 const VC = ViewCore;
@@ -23,9 +24,30 @@ const vdel = k => vkv('readwrite', o => o.delete(k));
 const bytesOf = a => Uint8Array.from(a);
 
 async function wipe(why) {
-  await vdel('link'); await vdel('pending'); await vdel('snap');
+  await vdel('link'); await vdel('pending'); await vdel('snap'); await vdel('docs'); await vdel('wants'); await vdel('ops');
+  docs = []; wants = []; ops = [];
   view = Object.assign(view, { link: null, pending: null, snap: null, deskSeen: null });
   if (why) toast(why, 8000);
+}
+
+// ------------------------------------------------------------------ المستندات المطبوعة
+// الفاتورة والكشف والتقرير كما يطبعها البرنامج (ملف PDF من كود طباعته نفسه: الشعار والورق والختم).
+// الهاتف يطلبها مع «تحديث»، فيجهّزها البرنامج المفتوح ويرسلها مع اللقطة، ويحفظها الهاتف فتُفتح بعدها بلا اتصال.
+const DOCS_KEEP = 30;
+let docs = [];   // [{ Key, Doc, Id, Ver, Title, MadeAt, Pdf }]
+let wants = [];  // [{ Doc, Id, Ver }] ينتظرها الهاتف (3 على الأكثر)
+const saveDocs = async () => { await vput('docs', docs); await vput('wants', wants); };
+/** يحفظ ما وصل في اللقطة، ويُخرج من الانتظار ما وصل ببصمته نفسها. */
+async function takeDocs(s) {
+  if (!s || !s.Docs || !s.Docs.length) return;
+  for (const d of s.Docs) {
+    const k = VC.docKey(d), ver = d.Ver || '';
+    if (docs.some(x => x.Key === k && x.Ver === ver && x.MadeAt === d.MadeAt)) continue;
+    docs = [{ Key: k, Doc: d.Doc, Id: d.Id || null, Ver: ver, Title: d.Title, MadeAt: d.MadeAt, Pdf: VC.unb64(d.Pdf) }, ...docs.filter(x => x.Key !== k)];
+    wants = wants.filter(w => !(VC.docKey(w) === k && (w.Ver || '') === ver));
+  }
+  docs = docs.slice(0, DOCS_KEEP);
+  await saveDocs();
 }
 
 // ------------------------------------------------------------------ اللغة: شاشة العرض وحدها بالعربية أو بالإنجليزية (بقية نسخة المدير عربية)
@@ -84,6 +106,8 @@ async function loadSnap(bytes) {
   if (view.snap && Date.parse(s.CreatedAt) < Date.parse(view.snap.CreatedAt)) return view.snap;
   view.snap = s;
   await vput('snap', Array.from(bytes));
+  await takeDocs(s);
+  await takeMine(s);
   const tabs = VC.sectionsOf(s);
   if (!tabs.some(t => t[0] === view.tab)) view.tab = tabs.length ? tabs[0][0] : '';
   return s;
@@ -103,7 +127,12 @@ async function pull(quiet) {
     if (e.code === 'unauthorized') { await wipe(T('لم يعد هذا الهاتف مربوطاً ببرنامج الشركة، ومُسحت البيانات منه. اطلب رمز ربط جديداً.')); }
     else { view.error = T(e.message); if (!quiet) toast(T(e.message), 6000); }
   }
-  finally { view.busy = false; if (onView()) later(); }
+  finally {
+    view.busy = false;
+    if (onView() || onDoc()) later();
+    // عملية لم يصل طلبها (انقطع الاتصال): تُرسل من جديد
+    if (view.link && !refreshing && unsent()) setTimeout(refreshNow, 1000);
+  }
 }
 /** المدير يكتب في البحث: لا تُعاد الشاشة تحت يده (تُغلق لوحة المفاتيح). تُرسم حين يخرج من المربع. */
 const typing = () => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
@@ -118,8 +147,9 @@ async function refreshNow() {
   if (onView()) paint();
   const had = view.snap && view.snap.CreatedAt;
   try {
-    const req = await VC.requestFile(bytesOf(view.link.device), bytesOf(view.link.key), 'refresh');
+    const req = await VC.requestFile(bytesOf(view.link.device), bytesOf(view.link.key), 'refresh', undefined, wants, VC.opsToSend(ops));
     const sent = await VC.put(view.link, req.name, req.bytes), asked = Date.parse(sent.now || '') || serverNow();
+    if (req.sent.length) { for (const o of ops) if (req.sent.includes(o.Op.Id)) o.Sent = true; await saveOps(); }
     let seenAt = -1;
     for (let i = 0; i < 18; i++) {
       await new Promise(x => setTimeout(x, 5000));
@@ -307,9 +337,155 @@ async function sharePdf(doc, name) {
 }
 const pdfButton = (doc, name) => h('button', { class: 'full gap', onclick: () => sharePdf(doc(), name) }, T('مشاركة PDF'));
 
+/** المستند المطبوع: يُفتح من الهاتف، أو يُطلب من البرنامج. */
+function printedCard(w, name) {
+  if (!w) return null;
+  const k = VC.docKey(w), d = docs.find(x => x.Key === k && x.Ver === (w.Ver || ''));
+  const asked = wants.some(x => VC.docKey(x) === k && (x.Ver || '') === (w.Ver || ''));
+  if (d) return h('div', { class: 'card' }, h('b', null, T('كما يطبعه البرنامج')), h('div', { class: 'soft' }, T('جُهّز في '), N(when(d.MadeAt))),
+    h('div', { class: 'two gap' }, h('button', { class: 'main', onclick: () => openPdf(d, name, false) }, T('عرض كما يُطبع')), h('button', { onclick: () => openPdf(d, name, true) }, T('مشاركة'))));
+  return h('div', { class: 'card' }, h('b', null, T('كما يطبعه البرنامج')),
+    h('div', { class: 'soft' }, asked ? (deskOn() ? T('طُلب من البرنامج. يصل خلال دقيقة تقريباً.') : T('ينتظر البرنامج: يصل حين يُفتح البرنامج في المكتب.')) : T('الشكل نفسه الذي يطبعه البرنامج: الشعار والورق والختم.')),
+    h('button', { class: 'main full gap', disabled: refreshing, onclick: () => askDoc(w) }, refreshing ? T('جارٍ التحديث…') : asked ? T('اطلب مرة أخرى') : T('عرض كما يُطبع')));
+}
+async function askDoc(w) {
+  const k = VC.docKey(w);
+  wants = [w, ...wants.filter(x => VC.docKey(x) !== k)].slice(0, 3);
+  await saveDocs();
+  paint();
+  await refreshNow();
+  paint();
+}
+/** آيفون من الأيقونة: لا تُفتح نافذة جديدة، فيُعرض الملف من قائمة المشاركة (فيها المعاينة والطباعة والحفظ). */
+async function openPdf(d, name, share) {
+  const file = new File([d.Pdf], VC.fileName(name || d.Title) + '.pdf', { type: 'application/pdf' });
+  const standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  try {
+    if ((share || standalone) && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name || d.Title }); return; }
+    const url = URL.createObjectURL(file);
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+    if (!share && window.open(url, '_blank')) return;
+    const a = h('a', { href: url, download: file.name });
+    document.body.append(a); a.click(); a.remove();
+  } catch (e) { if (!e || e.name !== 'AbortError') toast(T('تعذر فتح الملف.'), 5000); }
+}
+
+// ------------------------------------------------------------------ التسجيل من الهاتف (تحصيل ومصروف)
+// صلاحية من صاحب البرنامج لكل هاتف. العملية تُحفظ هنا أولاً ثم تُرسل مع «تحديث»، فيسجّلها البرنامج المفتوح بقواعده نفسها،
+// وتعود حالتها مع اللقطة. لا تعديل ولا حذف من الهاتف: التصحيح من البرنامج.
+const OPS_KEEP = 40;
+let ops = [];  // [{ Op, Name, NameEn, MadeAt, State, Message, Text, At, WarnAt, Sent }]
+const saveOps = () => vput('ops', ops);
+const OP_TEXT = ['ينتظر البرنامج', 'سُجّل في البرنامج', 'رُفض', 'تحذير من البرنامج'];
+async function takeMine(s) {
+  if (!s || !VC.takeOps(ops, s.Ops)) return;
+  const old = Date.now() - 30 * 864e5;
+  ops = ops.filter(o => o.State === VC.OP_WAIT || o.State === VC.OP_WARNING || o.MadeAt > old).slice(0, OPS_KEEP);
+  await saveOps();
+  // بقي ما لم يُرسل (أكثر من 3 في الانتظار): يُرسل الآن
+  if (unsent() && !refreshing) setTimeout(refreshNow, 1500);
+}
+/** عملية منتظرة لم يحملها طلب بعد (من الثلاث الأقدم: ملف الطلب يحمل كل المنتظر حتى تصل حالته). */
+const unsent = () => { const first = VC.opsToSend(ops).slice(0, VC.MAX_OPS).map(o => o.Id); return ops.some(o => first.includes(o.Op.Id) && !o.Sent); };
+async function addOp(op, name, nameEn) {
+  ops = [{ Op: op, Name: name, NameEn: nameEn || null, MadeAt: Date.now(), State: VC.OP_WAIT, Message: null, Text: null, At: null, Sent: false }, ...ops];
+  try { await saveOps(); } catch (e) { ops = ops.slice(1); toast(T('تعذر الحفظ في ذاكرة التطبيق. افتح التطبيق من الشاشة الرئيسية وحاول مرة أخرى.'), 8000); return; }
+  history.back();
+  toast(T('حُفظ في الهاتف. يُسجَّل حين يقرؤه البرنامج.'));
+  await refreshNow();
+}
+function opsCard(kind) {
+  const mine = ops.filter(o => o.Op.Kind === kind).slice(0, 10);
+  if (!mine.length) return null;
+  return h('div', { class: 'card' }, h('b', null, T('ما سجّلته من هذا الهاتف')), mine.map(o => h('div', { class: 'gap' },
+    h('div', { class: 'row' }, h('span', null, T(kind === VC.COLLECT ? 'تحصيل' : 'مصروف'), ' ', N(o.Op.Amount), ' — ', kind === VC.COLLECT ? named(o.Name, o.NameEn) : T(o.Name)),
+      h('span', { class: 'tag' + (o.State === VC.OP_DONE ? '' : ' warn') }, T(OP_TEXT[o.State]))),
+    h('div', { class: 'soft' }, N(o.Op.Date), ' • ', T('أُدخل في'), ' ', N(when(o.MadeAt)), o.Op.Notes ? ' • ' + o.Op.Notes : ''),
+    o.Message && h('div', { class: o.State === VC.OP_REFUSED ? 'warn' : 'soft' }, T(o.Message)),
+    o.State === VC.OP_WAIT && h('div', { class: 'soft' }, deskOn() ? T('أُرسل إلى البرنامج. تصل حالته خلال دقيقة تقريباً.') : T('يُسجَّل حين يُفتح البرنامج في المكتب.')),
+    o.State === VC.OP_WARNING && h('div', { class: 'two' },
+      h('button', { class: 'main', onclick: () => confirmOp(o) }, T('سجّل رغم ذلك')),
+      h('button', { class: 'bad', onclick: () => dropOp(o) }, T('إلغاء'))))),
+    h('p', { class: 'soft' }, T('التعديل والحذف من البرنامج فقط.')));
+}
+async function confirmOp(o) {
+  o.Op.Confirm = true; o.State = VC.OP_WAIT; o.Message = null; o.Sent = false;
+  await saveOps(); paint(); await refreshNow();
+}
+async function dropOp(o) {
+  if (!confirm(T('إلغاء هذه العملية؟ لن تُسجَّل في البرنامج.'))) return;
+  ops = ops.filter(x => x !== o);
+  await saveOps(); paint();
+}
+const today0 = () => dayOf(new Date());
+const amountIn = f => h('input', { inputmode: 'decimal', autocomplete: 'off', value: f.Amount, placeholder: '0.000', oninput: e => { f.Amount = e.target.value; } });
+const dateIn = (f, s) => h('input', { type: 'date', value: f.Date, max: today0(), min: s.From, onchange: e => { f.Date = e.target.value; } });
+const courierIn = (f, s, label) => field(T(label), select([['', T('اختر المندوب')], ...s.Lists.Couriers.map(c => [c.Id, c.Name])], f.CourierId, v => { f.CourierId = v; }));
+const textIn = (f, k, max) => h('input', { value: f[k], maxlength: max, autocomplete: 'off', oninput: e => { f[k] = e.target.value; } });
+
+function collectScreen() {
+  const s = view.snap;
+  if (!VC.canCollect(s)) return [vhead(T('تسجيل تحصيل')), h('p', { class: 'soft' }, T('لا يملك هذا الهاتف صلاحية تسجيل التحصيل.'))];
+  const f = collectScreen.f || (collectScreen.f = { CustomerId: '', InvoiceId: '', Amount: '', Date: today0(), Method: 1, CourierId: '', Reference: '', Notes: '' });
+  const c = s.Lists.Customers.find(x => x.Id === f.CustomerId), open = VC.openInvoices(s, f.CustomerId);
+  if (f.InvoiceId && !open.some(i => i.Id === f.InvoiceId)) f.InvoiceId = '';
+  const save = async () => {
+    const op = { Id: VC.newId(), Kind: VC.COLLECT, Date: f.Date, Amount: VC.money(PhoneCore.num(f.Amount)), CustomerId: f.CustomerId, InvoiceId: f.InvoiceId || null,
+      Method: f.Method, CourierId: f.CourierId || null, Reference: f.Reference, Notes: f.Notes };
+    const bad = VC.opProblem(s, op, today0());
+    if (bad) { toast(T(bad), 5000); return; }
+    const bal = c.Balance || 0;
+    if (!op.InvoiceId && op.Amount > bal + 0.0005 && !confirm(T('المبلغ أكبر من رصيد المطعم ({0}). تبقى الزيادة رصيداً له. متابعة؟', bal.toFixed(3)))) return;
+    if (!confirm(T('تسجيل تحصيل {0} من {1}؟', op.Amount.toFixed(3), named(c.Name, c.NameEn)))) return;
+    collectScreen.f = null;
+    await addOp(op, c.Name, c.NameEn);
+  };
+  return [vhead(T('تسجيل تحصيل')), h('div', { class: 'card' },
+    field(T('المطعم'), select([['', T('اختر المطعم')], ...s.Lists.Customers.map(x => [x.Id, named(x.Name, x.NameEn)])], f.CustomerId, v => { f.CustomerId = v; f.InvoiceId = ''; paint(); })),
+    c && vrow('رصيد المطعم', c.Balance || 0),
+    h('div', { class: 'two' }, field(T('المبلغ'), amountIn(f)), field(T('التاريخ'), dateIn(f, s))),
+    field(T('طريقة الدفع'), select(s.Lists.Methods.map(m => [m.Value, T(m.Text)]), f.Method, v => { f.Method = +v; paint(); })),
+    f.Method === 0 && courierIn(f, s, 'المندوب الذي استلم الكاش'),
+    c && (s.Show.Invoices
+      ? field(T('الفاتورة'), select([['', T('على الحساب (بلا فاتورة)')], ...open.map(i => [i.Id, `${i.Number} — ${T('المتبقي')} ${VC.left(i).toFixed(3)}`])], f.InvoiceId, v => { f.InvoiceId = v; }))
+      : h('p', { class: 'soft' }, T('يُسجَّل على حساب المطعم.'))),
+    field(T('المرجع (اختياري)'), textIn(f, 'Reference', VC.REF_MAX)),
+    field(T('ملاحظة (اختياري)'), textIn(f, 'Notes', VC.NOTE_MAX)),
+    h('button', { class: 'main full gap', onclick: save }, T('حفظ وإرسال إلى البرنامج'))),
+    h('p', { class: 'soft' }, T('يسجّله البرنامج بقواعده نفسها حين يكون مفتوحاً، ويُكتب معه اسم هذا الهاتف. لا تعديل ولا حذف من الهاتف.'))];
+}
+
+function expenseScreen() {
+  const s = view.snap;
+  if (!VC.canSpend(s)) return [vhead(T('تسجيل مصروف')), h('p', { class: 'soft' }, T('لا يملك هذا الهاتف صلاحية تسجيل المصروف.'))];
+  const f = expenseScreen.f || (expenseScreen.f = { Category: '', Amount: '', Date: today0(), From: 1, CourierId: '', SectionId: '', Notes: '' });
+  const save = async () => {
+    const op = { Id: VC.newId(), Kind: VC.EXPENSE, Date: f.Date, Amount: VC.money(PhoneCore.num(f.Amount)), Category: f.Category === '' ? -1 : +f.Category,
+      From: f.From, CourierId: f.CourierId || null, SectionId: f.SectionId || null, Notes: f.Notes };
+    const bad = VC.opProblem(s, op, today0());
+    if (bad) { toast(T(bad), 5000); return; }
+    const cat = s.Lists.Categories.find(x => x.Value === op.Category);
+    if (!confirm(T('تسجيل مصروف {0}: {1}؟', op.Amount.toFixed(3), T(cat.Text)))) return;
+    expenseScreen.f = null;
+    await addOp(op, cat.Text);
+  };
+  return [vhead(T('تسجيل مصروف')), h('div', { class: 'card' },
+    field(T('نوع المصروف'), select([['', T('اختر نوع المصروف')], ...s.Lists.Categories.map(x => [x.Value, T(x.Text)])], f.Category, v => { f.Category = v; paint(); })),
+    f.Category === '17' && s.Lists.Sections.length > 0 && field(T('القسم'), select([['', T('اختر القسم')], ...s.Lists.Sections.map(x => [x.Id, x.Name])], f.SectionId, v => { f.SectionId = v; })),
+    h('div', { class: 'two' }, field(T('المبلغ'), amountIn(f)), field(T('التاريخ'), dateIn(f, s))),
+    field(T('جهة الدفع'), select(s.Lists.PaidFrom.map(m => [m.Value, T(m.Text)]), f.From, v => { f.From = +v; paint(); })),
+    f.From === 0 && courierIn(f, s, 'المندوب الذي دفع المصروف'),
+    field(T('البيان (اختياري)'), textIn(f, 'Notes', VC.NOTE_MAX)),
+    h('button', { class: 'main full gap', onclick: save }, T('حفظ وإرسال إلى البرنامج'))),
+    h('p', { class: 'soft' }, T('يسجّله البرنامج بقواعده نفسها حين يكون مفتوحاً، ويُكتب معه اسم هذا الهاتف. لا تعديل ولا حذف من الهاتف.'))];
+}
+
 // ------------------------------------------------------------------ الشاشات
 let viewOpen = false;
 const onView = () => viewOpen && stack.length && stack[stack.length - 1] === viewScreen;
+/** شاشة فيها مستند مطبوع (فاتورة أو تقرير): تُرسم من جديد حين يصل. */
+const onDoc = () => stack.length && !!stack[stack.length - 1].docs;
+const vdoc = f => { f.docs = true; vgo(f); };
 viewScreen.vf = true;
 function openView() { go(viewScreen); pull(true); }
 window.addEventListener('popstate', () => { viewOpen = stack.includes(viewScreen); });
@@ -361,7 +537,7 @@ function listOf(s, from, to) {
     const list = VC.findInvoices(s, view.q, from, to), t = VC.totals.invoices(list);
     return [h('div', { class: 'card' }, vrow('عدد الفواتير', String(t.Count)), vrow('الإجمالي', t.Total), vrow('دُفع منها', t.Paid, 'soft'), vrow('المتبقي من هذه الفواتير', t.Left, 'total'),
       h('p', { class: 'soft' }, T('لفواتير المدة المعروضة فقط، وليس رصيد المطاعم كاملاً (الرصيد الافتتاحي والدفعات الزائدة في كشف الحساب بالبرنامج).'))),
-      list.length ? VC.byDay(list).slice(0, 60).map(g => [groupHead(g.Date, VC.sum(g.Items, i => i.Total)), g.Items.map(i => h('button', { class: 'card doc', onclick: () => vgo(() => invoiceScreen(i)) },
+      list.length ? VC.byDay(list).slice(0, 60).map(g => [groupHead(g.Date, VC.sum(g.Items, i => i.Total)), g.Items.map(i => h('button', { class: 'card doc', onclick: () => vdoc(() => invoiceScreen(i)) },
         h('div', { class: 'row' }, h('b', null, named(i.Customer, i.CustomerEn)), N(i.Total, 'strong')),
         h('div', { class: 'row soft' }, h('span', null, h('span', { class: 'num' }, i.Number), i.Branch ? ' • ' + i.Branch : ''), h('span', { class: 'tag' + (i.State === 3 ? ' warn' : '') }, T(VC.stateText(i))))))])
         : h('p', { class: 'soft' }, T('لا فواتير بهذا البحث في هذه المدة.'))];
@@ -378,7 +554,9 @@ function listOf(s, from, to) {
         : h('p', { class: 'soft' }, T('لا مشتريات بهذا البحث في هذه المدة.'))];
   }
   const list = VC.findPayments(s, view.q, from, to), t = VC.totals.payments(list);
-  return [h('div', { class: 'card' }, vrow('عدد الدفعات', String(t.Count)), vrow('إجمالي التحصيل', t.Total, 'total'),
+  return [VC.canCollect(s) && h('button', { class: 'main full gap', onclick: () => { collectScreen.f = null; vgo(collectScreen); } }, T('تسجيل تحصيل')),
+    opsCard(VC.COLLECT),
+    h('div', { class: 'card' }, vrow('عدد الدفعات', String(t.Count)), vrow('إجمالي التحصيل', t.Total, 'total'),
     Object.entries(t.ByMethod).map(([m, v]) => row(T(m || 'غير ذلك'), v, 'soft'))),
     list.length ? VC.byDay(list).slice(0, 60).map(g => [groupHead(g.Date, VC.sum(g.Items, p => p.Amount)), g.Items.map(p => h('div', { class: 'card' },
       h('div', { class: 'row' }, h('b', null, p.Customer), N(p.Amount, 'strong')),
@@ -393,18 +571,19 @@ function sectionOf(s) {
     const list = VC.statements(s, view.q), all = VC.statements(s, '');
     const aging = VC.reportsIn(s, 'customers').find(r => r.Key === 'aging');
     return [h('div', { class: 'card' }, vrow('عدد المطاعم', String(all.length)), vrow('على المطاعم', VC.sum(all, r => r.Balance), 'total'), vrow('منها متأخر', VC.sum(all, r => r.Overdue), 'soft'),
-      aging && h('button', { class: 'full gap', onclick: () => vgo(() => reportScreen(aging)) }, T('أعمار الديون'))),
-      list.length ? list.slice(0, 300).map(r => h('button', { class: 'card doc', onclick: () => vgo(() => reportScreen(r, named(r.Name, r.NameEn))) },
+      aging && h('button', { class: 'full gap', onclick: () => vdoc(() => reportScreen(aging)) }, T('أعمار الديون'))),
+      list.length ? list.slice(0, 300).map(r => h('button', { class: 'card doc', onclick: () => vdoc(() => reportScreen(r, named(r.Name, r.NameEn))) },
         h('div', { class: 'row' }, h('b', null, named(r.Name, r.NameEn)), N(r.Balance || 0, 'strong')),
         r.Overdue > 0 ? h('div', { class: 'row soft' }, h('span', null, T('متأخر')), h('span', { class: 'tag warn' }, N(r.Overdue))) : h('div', { class: 'soft' }, T('لا متأخر'))))
         : h('p', { class: 'soft' }, T('لا مطعم بهذا الاسم.'))];
   }
   const list = VC.reportsIn(s, view.tab).filter(r => !view.q || [r.Title, r.Subtitle, T(r.Title)].some(t => VC.norm(t).includes(VC.norm(view.q))) || VC.findRows(r, view.q).length);
-  if (!list.length) return [h('p', { class: 'soft' }, view.q ? T('لا شيء بهذا البحث.') : T('لا تقارير في هذا القسم بعد.'))];
-  return list.map(r => h('button', { class: 'card doc', onclick: () => vgo(() => reportScreen(r, null, view.q)) },
+  const head = view.tab === 'treasury' ? [VC.canSpend(s) && h('button', { class: 'main full gap', onclick: () => { expenseScreen.f = null; vgo(expenseScreen); } }, T('تسجيل مصروف')), opsCard(VC.EXPENSE)] : [];
+  if (!list.length) return [...head, h('p', { class: 'soft' }, view.q ? T('لا شيء بهذا البحث.') : T('لا تقارير في هذا القسم بعد.'))];
+  return [...head, ...list.map(r => h('button', { class: 'card doc', onclick: () => vdoc(() => reportScreen(r, null, view.q)) },
     h('div', { class: 'row' }, h('b', null, T(r.Title)), h('span', { class: 'tag' }, T('{0} سطر', r.Rows.length))),
     r.Subtitle && h('div', { class: 'soft' }, TI(r.Subtitle)),
-    r.Summary.slice(0, 2).map(([k, v]) => h('div', { class: 'row soft' }, h('span', null, T(k)), N(v)))));
+    r.Summary.slice(0, 2).map(([k, v]) => h('div', { class: 'row soft' }, h('span', null, T(k)), N(v)))))];
 }
 
 /** التقرير كما في البرنامج: الملخص، والجدول (بحث في صفوفه)، والإجمالي، والملاحظة، وPDF. */
@@ -424,6 +603,7 @@ function reportScreen(r, name, q0) {
     totals: r.Totals && r.Totals.Cells.map((t, i) => VC.numericColumn(cols[i]) ? t : T(t)), foot: r.Footnote && T(r.Footnote)
   });
   return [vhead(name || T(r.Title)),
+    printedCard(VC.wantOf(r), title),
     h('div', { class: 'card' }, name && h('b', null, T(r.Title)), r.Subtitle && h('div', { class: 'soft' }, TI(r.Subtitle)),
       r.Summary.map(([k, v]) => h('div', { class: 'row' }, h('span', null, T(k)), N(v)))),
     r.Rows.length > 12 && h('div', { class: 'card' }, field(T('بحث في التقرير'), h('input', { value: q, autocomplete: 'off', oninput: e => { q = e.target.value; fill(); } }))),
@@ -452,6 +632,7 @@ function invoiceScreen(i) {
     sums: [[L('الإجمالي'), M.fmt(i.Total)], [L('المدفوع'), M.fmt(i.Paid)], [L('المتبقي'), M.fmt(VC.left(i))]], foot: i.Notes
   });
   return [vhead(T('فاتورة') + ' ' + i.Number),
+    printedCard(VC.wantOf(i, 'invoice'), T('فاتورة') + ' ' + i.Number + ' ' + (en ? i.CustomerEn || i.Customer : i.Customer)),
     h('div', { class: 'card inv' },
       h('div', { class: 'inv-head' }, h('b', null, en ? s.CompanyEn || s.Company : s.Company), s.Phone && h('div', { class: 'soft num' }, s.Phone), s.Address && h('div', { class: 'soft' }, s.Address)),
       h('div', { class: 'row gap' }, h('span', null, T('رقم الفاتورة')), h('b', { class: 'num' }, i.Number)),
@@ -536,6 +717,9 @@ linkScreen.vf = viewSettings.vf = true;
   try {
     view.link = await vget('link') || null;
     view.pending = await vget('pending') || null;
+    docs = await vget('docs') || [];
+    wants = await vget('wants') || [];
+    ops = await vget('ops') || [];
     const raw = await vget('snap');
     if (view.link && raw) { try { await loadSnap(bytesOf(raw)); } catch (e) { /* يُجلب من جديد */ } }
   } catch (e) { /* ذاكرة التطبيق غير متاحة: تظهر الرسالة من app.js */ }

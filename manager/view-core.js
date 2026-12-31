@@ -74,11 +74,113 @@
     return a;
   }
   const openSnap = (device, key, bytes) => openAs(bytes, SNAPSHOT, device, key);
-  async function requestFile(device, key, kind, now) {
+  /** docs: المستندات المطبوعة التي ينتظرها الهاتف (3 على الأكثر، كما يقبل البرنامج). */
+  /** حد الخادم لطلب الهاتف (بعد base64)، مع هامش. */
+  const MAX_REQUEST = 4000;
+  /**
+   * ops: عمليات «تسجيل تحصيل» و«تسجيل مصروف» التي لم تصل حالتها (3 على الأكثر). إن كبر الملف عن حد الخادم
+   * تُؤجَّل آخر العمليات ثم المستندات للطلب التالي. sent: أرقام العمليات التي حملها الطلب.
+   */
+  async function requestFile(device, key, kind, now, docs, ops) {
     const at = now || new Date();
-    // ملف طلب واحد لكل هاتف يُستبدل: لا تتراكم الملفات في الخادم
-    return { name: `req.${hex(device)}`, bytes: await P.sealFile(REQUEST, device, key, { Kind: kind, At: at.toISOString() }) };
+    let d = (docs || []).slice(0, 3).map(w => ({ Doc: w.Doc, Id: w.Id || null, Ver: w.Ver || null }));
+    let o = (ops || []).slice(0, MAX_OPS).map(wireOp);
+    for (;;) {
+      const body = { Kind: kind, At: at.toISOString() };
+      if (d.length) body.Docs = d;
+      if (o.length) body.Ops = o;
+      // ملف طلب واحد لكل هاتف يُستبدل: لا تتراكم الملفات في الخادم
+      const bytes = await P.sealFile(REQUEST, device, key, body);
+      if (b64(bytes).length <= MAX_REQUEST || (!o.length && !d.length)) return { name: `req.${hex(device)}`, bytes, sent: o.map(x => x.Id) };
+      if (o.length > 1) o = o.slice(0, -1); else if (d.length) d = d.slice(0, -1); else o = [];
+    }
   }
+
+  // ---------------------------------------------------------------- التسجيل من الهاتف (تحصيل ومصروف، بصلاحية من البرنامج)
+  const MAX_OPS = 3, NOTE_MAX = 100, REF_MAX = 30;
+  const COLLECT = 'collect', EXPENSE = 'expense';
+  const OP_WAIT = 0, OP_DONE = 1, OP_REFUSED = 2, OP_WARNING = 3;
+  const canCollect = s => !!(s && s.Show && s.Show.Collections && s.Show.AddCollections && s.Lists && s.Lists.Customers.length);
+  const canSpend = s => !!(s && s.Show && s.Show.Treasury && s.Show.AddExpenses && s.Lists && s.Lists.Categories.length);
+  const clip = (t, n) => { const v = String(t == null ? '' : t).replace(/[\u0000-\u001f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim(); return v ? Array.from(v).slice(0, n).join('') : null; };
+  /** رقم ثابت للعملية: هو رقم الدفعة أو المصروف في البرنامج، فلا تُسجَّل مرتين مهما أُرسلت. */
+  function newId(rand) {
+    const b = rand ? rand(16) : crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+    const x = Array.from(b, v => v.toString(16).padStart(2, '0')).join('');
+    return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+  }
+  /** الحقول التي يقرؤها البرنامج فقط (ViewOp). */
+  function wireOp(op) {
+    const w = { Id: op.Id, Kind: op.Kind, Date: op.Date, Amount: money(op.Amount), Notes: clip(op.Notes, NOTE_MAX) };
+    if (op.Kind === COLLECT) Object.assign(w, { CustomerId: op.CustomerId, InvoiceId: op.InvoiceId || null, Method: op.Method, CourierId: op.Method === 0 ? op.CourierId || null : null, Reference: clip(op.Reference, REF_MAX) });
+    else Object.assign(w, { Category: op.Category, From: op.From, CourierId: op.From === 0 ? op.CourierId || null : null, SectionId: op.SectionId || null });
+    if (op.Confirm) w.Confirm = true;
+    return w;
+  }
+  /** الفواتير المفتوحة لمطعم مما وصل الهاتف (الأقدم أولاً). */
+  const openInvoices = (s, customerId) => {
+    if (!customerId) return [];
+    return (s.Invoices || []).filter(i => i.CustomerId === customerId && left(i) > 0.0005).sort((a, b) => a.Date < b.Date ? -1 : a.Date > b.Date ? 1 : 0);
+  };
+  /** ما ينقص النموذج قبل إرساله (نص عربي يترجمه الهاتف)، أو null. نفس شروط البرنامج، والبرنامج يفحصها من جديد. */
+  function opProblem(s, op, today) {
+    if (!op.Date || op.Date > today) return 'التاريخ بعد اليوم.';
+    if (s.From && op.Date < s.From) return 'التاريخ أقدم من المدة المسموحة لهذا الهاتف.';
+    if (!(op.Amount > 0)) return 'اكتب المبلغ.';
+    if (op.Kind === COLLECT) {
+      if (!s.Lists.Customers.some(c => c.Id === op.CustomerId)) return 'اختر المطعم.';
+      if (op.Method === 0 && !s.Lists.Couriers.some(c => c.Id === op.CourierId)) return 'اختر المندوب الذي استلم الكاش.';
+      if (op.InvoiceId) {
+        const inv = openInvoices(s, op.CustomerId).find(i => i.Id === op.InvoiceId);
+        if (!inv) return 'الفاتورة المختارة ليست فاتورة مفتوحة لهذا المطعم.';
+        if (op.Amount > left(inv) + 0.0005) return 'المبلغ أكبر من المتبقي على الفاتورة.';
+      }
+      return null;
+    }
+    if (!s.Lists.Categories.some(c => c.Value === op.Category)) return 'اختر نوع المصروف.';
+    if (!s.Lists.PaidFrom.some(c => c.Value === op.From)) return 'اختر جهة الدفع.';
+    if (op.From === 0 && !s.Lists.Couriers.some(c => c.Id === op.CourierId)) return 'اختر المندوب الذي دفع المصروف.';
+    if (op.Category === 17 && s.Lists.Sections.length && !s.Lists.Sections.some(c => c.Id === op.SectionId)) return 'اختر قسم المصروف التشغيلي.';
+    return null;
+  }
+  /** يضع في العمليات المحفوظة ما وصل من البرنامج. تحذير قديم بعد تأكيد المدير لا يُرجعها. يعيد true إن تغيّر شيء. */
+  function takeOps(list, states) {
+    let changed = false;
+    for (const st of states || []) {
+      const x = list.find(o => o.Op.Id === st.Id);
+      if (!x) continue;
+      if (st.State === OP_WARNING && x.Op.Confirm && x.WarnAt === st.At) continue;
+      if (x.State === st.State && x.Message === (st.Message || null) && x.At === st.At) continue;
+      Object.assign(x, { State: st.State, Message: st.Message || null, Text: st.Text || null, At: st.At });
+      if (st.State === OP_WARNING) { x.WarnAt = st.At; x.Op.Confirm = false; }
+      changed = true;
+    }
+    return changed;
+  }
+  /** ما يُرسل الآن: المنتظِر (الأقدم أولاً). */
+  const opsToSend = list => list.filter(o => o.State === OP_WAIT).sort((a, b) => a.MadeAt - b.MadeAt).map(o => o.Op);
+
+  // ---------------------------------------------------------------- المستندات المطبوعة (يجهّزها البرنامج بكود طباعته)
+  /** بصمة قصيرة لما يراه الهاتف من المستند: تتغير بتغيّر بياناته، فيُطلب المطبوع من جديد. حروف وأرقام فقط. */
+  function verOf(x) {
+    const s = JSON.stringify(x);
+    let a = 0x811c9dc5, b = 0x9747b28c;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      a = Math.imul(a ^ c, 16777619) >>> 0;
+      b = Math.imul(b ^ c, 2246822507) >>> 0;
+    }
+    return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+  }
+  /** ما يُطلب لفاتورة (kind = 'invoice') أو لتقرير وكشف. null: لا يُطبع (تقرير مقصوص بلا أعمدة الربح). */
+  function wantOf(x, kind) {
+    if (!x) return null;
+    if (kind === 'invoice') return { Doc: 'invoice', Id: x.Id, Ver: verOf([x.Number, x.Manual, x.Date, x.Due, x.Customer, x.CustomerEn, x.Branch, x.Language, x.Total, x.Paid, x.Notes, x.Lines]) };
+    if (!x.Printable || !x.Doc) return null;
+    return { Doc: x.Doc, Id: x.Doc === 'statement' ? x.Subject || null : null, Ver: verOf([x.Title, x.Subtitle, x.Columns, x.Rows, x.Totals, x.Summary]) };
+  }
+  const docKey = w => w.Doc + ':' + (w.Id || '');
 
   // ---------------------------------------------------------------- الخادم
   /** طلب واحد للخادم. send: للاختبارات (بدل fetch). */
@@ -217,7 +319,8 @@
 
   const api = {
     norm, SECTIONS, sectionsOf, reportsIn, statements, findRows, numericColumn, pdf, fileName,
-    SNAPSHOT, BIND, ACK, REQUEST, hex, b64, unb64, decodeCode, inviteKey, newPhoneKey, deviceKey, bindName, ackName, snapName, bindFile, openAck, openSnap, requestFile, openAs,
+    SNAPSHOT, BIND, ACK, REQUEST, hex, b64, unb64, decodeCode, inviteKey, newPhoneKey, deviceKey, bindName, ackName, snapName, bindFile, openAck, openSnap, requestFile, openAs, verOf, wantOf, docKey,
+    MAX_REQUEST, MAX_OPS, NOTE_MAX, REF_MAX, COLLECT, EXPENSE, OP_WAIT, OP_DONE, OP_REFUSED, OP_WARNING, canCollect, canSpend, newId, wireOp, openInvoices, opProblem, takeOps, opsToSend,
     call, put, get, money, sum, METHODS, PAID_FROM, STATES, stateText, methodText, fromText, left, findInvoices, findPurchases, findCosts, findPayments, totals, byDay, itemName
   };
   root.ViewCore = api;
