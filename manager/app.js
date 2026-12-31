@@ -2,7 +2,7 @@
 // «شاشة العرض» (view.js) وحدها تتصل بخادم جوجل الخاص بالشركة، لتقرأ ما ينشره البرنامج.
 'use strict';
 const P = PhoneCore, M = ManagerCore, $ = s => document.querySelector(s), app = $('#app');
-const VERSION = 6; // مع رقم APP في sw.js
+const VERSION = 7; // مع رقم APP في sw.js
 let setup = null, link = null, entries = [], month = '', fresh = false, atHome = false;
 
 // ------------------------------------------------------------------ التخزين
@@ -72,6 +72,33 @@ function monthPick() {
 /** زر «شاشة العرض» (view.js): ما يسمح به صاحب البرنامج من أقسامه، كما في البرنامج. */
 const viewCard = () => typeof openView === 'function' && h('button', { class: 'card doc', onclick: () => openView() },
   h('div', { class: 'row' }, h('b', null, 'شاشة العرض'), h('span', { class: 'tag' }, 'للعرض فقط')), h('div', { class: 'soft' }, 'ما يسمح به صاحب البرنامج: الفواتير والمشتريات والتحصيل، والمطاعم وكشوفها، والمخزون، والخزنة، والتقارير. تتحدث وحدها.'));
+
+// ------------------------------------------------------------------ الشاشة الأولى بعد الربط (طلب المالك 2026-12-31: بدل الأزرار الكبيرة)
+// أرقام اليوم أولاً، ثم ما يحتاج انتباهاً، ثم التسجيل السريع، والتفاصيل تحتها، وشريط أقسام في الأسفل.
+/** أرقام اليوم من شاشة العرض إن كان الهاتف مربوطاً بها، وبالأقسام التي سمح بها صاحب البرنامج فقط. */
+function liveToday() {
+  if (typeof view === 'undefined' || typeof VC === 'undefined' || !view.link || !view.snap) return null;
+  const s = view.snap, d = s.To, show = s.Show || {};
+  const late = show.Invoices ? (s.Invoices || []).filter(i => i.State === 3 && VC.left(i) > 0.0005) : [];
+  return {
+    at: s.CreatedAt, day: d, tabs: VC.sectionsOf(s),
+    sales: show.Invoices ? VC.totals.invoices(VC.findInvoices(s, '', d, d)) : null,
+    paid: show.Collections ? VC.totals.payments(VC.findPayments(s, '', d, d)) : null,
+    late: { n: late.length, left: VC.sum(late, VC.left) }
+  };
+}
+/** يفتح شاشة العرض على قسم بعينه. */
+const openTab = tab => { if (typeof view !== 'undefined' && tab) { view.tab = tab; view.q = ''; view.range = 'today'; } openView(); };
+const tile = (label, value, sub, onclick) => h(onclick ? 'button' : 'div', { class: 'tile', onclick },
+  h('span', { class: 'soft' }, label), N(value, 'tile-num'), sub ? h('span', { class: 'soft small' }, sub) : null);
+const quick = (ic, label, onclick) => h('button', { class: 'quick', onclick }, h('span', { class: 'ic', 'aria-hidden': 'true' }, ic), h('span', null, label));
+function homeBar(live) {
+  const tabs = live ? live.tabs.slice(0, 3) : [];
+  return h('nav', { class: 'tabbar', 'aria-label': 'الأقسام' },
+    h('button', { class: 'on', 'aria-current': 'page', onclick: () => window.scrollTo(0, 0) }, h('span', { class: 'ic', 'aria-hidden': 'true' }, '🏠'), h('span', null, 'الرئيسية')),
+    tabs.map(([k, , t, ic]) => h('button', { onclick: () => openTab(k) }, h('span', { class: 'ic', 'aria-hidden': 'true' }, ic), h('span', null, t))),
+    typeof openView === 'function' && h('button', { onclick: () => openView() }, h('span', { class: 'ic', 'aria-hidden': 'true' }, '☰'), h('span', null, live ? 'المزيد' : 'شاشة العرض')));
+}
 function home() {
   if (!setup) return [
     h('header', null, h('h1', null, 'نسخة المدير')),
@@ -81,17 +108,36 @@ function home() {
       h('button', { class: 'main full', onclick: pickSetup }, 'فتح ملف البيانات'))];
   const s = M.summary(setup, entries, today(), month), wait = entries.filter(e => M.waiting(setup, e)), ready = wait.filter(e => !M.problems(e).length);
   const busy = s.Couriers.filter(c => c.Left || c.IssuedToday || c.SpentToday);
+  const live = liveToday(), counting = openCount();
+  const tiles = live && (live.sales || live.paid) ? [
+    live.sales && tile('مبيعات اليوم', live.sales.Total, live.sales.Count + ' فاتورة', () => openTab('invoices')),
+    live.paid && tile('المحصّل اليوم', live.paid.Total, live.paid.Count + ' دفعة', () => openTab('payments')),
+    tile('على المطاعم', s.Debt, 'كل الشهور', () => go(customersView)),
+    tile('رصيد البنك', s.Bank.Now, s.Bank.Date ? 'آخر رصيد كتبته' : 'حسب البرنامج')
+  ] : [
+    tile('مشتريات اليوم', s.Today.Spent, 'كل المندوبين'),
+    tile('مع المندوبين', s.Today.Left, 'المتبقي الآن'),
+    tile('على المطاعم', s.Debt, 'كل الشهور', () => go(customersView)),
+    tile('رصيد البنك', s.Bank.Now, s.Bank.Date ? 'آخر رصيد كتبته' : 'حسب البرنامج')
+  ];
   return [
     h('header', null, h('h1', null, 'نسخة المدير'), h('button', { class: 'icon', 'aria-label': 'الإعدادات', onclick: () => go(settings) }, '⚙')),
-    viewCard(),
-    h('div', { class: 'two' },
-      h('button', { class: 'main big', onclick: () => create('transfer') }, 'حوّلت للمندوب'), h('button', { class: 'main big', onclick: () => create('purchases') }, 'مشتريات اليوم'),
-      h('button', { class: 'main big', onclick: () => create('payment') }, 'مطعم دفع'), h('button', { class: 'main big', onclick: () => create('bank') }, 'رصيد البنك')),
-    countCard(),
-    h('h2', null, 'اليوم ', N(today())),
-    h('div', { class: 'card' }, row('حُوّل للمندوب', s.Today.Issued), row('إجمالي المشتريات', s.Today.Spent), row('المتبقي مع المندوبين', s.Today.Left, 'total'),
-      busy.map(c => h('button', { class: 'item', onclick: () => go(() => courierView(c.Id)) }, h('div', { class: 'row' }, h('b', null, c.Name), N(c.Left, 'strong')),
-        h('div', { class: 'soft' }, 'حُوّل له اليوم ', N(c.IssuedToday), '، واشترى ', N(c.SpentToday))))),
+    live ? h('div', { class: 'soft' }, 'آخر تحديث من البرنامج ', N(when(live.at))) : viewCard(),
+    ready.length > 0 && h('div', { class: 'warn' }, `${ready.length} عملية لم تُرسل للبرنامج بعد. `,
+      h('button', { class: 'main full gap', onclick: () => send(ready) }, `إرسال للبرنامج (${ready.length})`)),
+    h('h2', null, 'اليوم ', N(live ? live.day : today())),
+    h('div', { class: 'tiles' }, tiles.filter(Boolean)),
+    live && live.late.n > 0 && h('button', { class: 'alert full', onclick: () => openTab('invoices') },
+      h('span', null, '⚠ ', live.late.n, ' فاتورة متأخرة · ', N(live.late.left)), h('span', { 'aria-hidden': 'true' }, '‹')),
+    h('h2', null, 'تسجيل سريع'),
+    h('div', { class: 'quicks' },
+      quick('💸', 'حوّلت للمندوب', () => create('transfer')), quick('🛒', 'مشتريات', () => create('purchases')),
+      quick('💵', 'مطعم دفع', () => create('payment')), quick('🏦', 'البنك', () => create('bank')),
+      quick('📋', counting ? 'متابعة الجرد' : 'جرد', () => counting ? countView(counting) : create('count'))),
+    h('h2', null, 'المندوبون'),
+    h('div', { class: 'card' }, row('حُوّل اليوم', s.Today.Issued, 'soft'), row('مشتريات اليوم', s.Today.Spent, 'soft'), row('المتبقي مع المندوبين', s.Today.Left, 'total'),
+      busy.map(c => h('button', { class: 'item', onclick: () => go(() => courierView(c.Id)) }, h('div', { class: 'row' }, h('b', null, c.Name), N(c.Left, c.Left < 0 ? 'strong bad' : 'strong')),
+        h('div', { class: 'soft' }, c.Left < 0 ? 'صرف أكثر مما معه · ' : '', 'حُوّل له اليوم ', N(c.IssuedToday), '، واشترى ', N(c.SpentToday))))),
     h('h2', null, 'البنك'),
     h('div', { class: 'card' }, row(s.Bank.Date ? 'الرصيد الآن' : 'الرصيد حسب البرنامج', s.Bank.Now, 'total'),
       s.Bank.Date ? [row('في البرنامج', s.Bank.Program, 'soft'), s.Bank.Difference !== 0 && h('div', { class: 'warn' }, 'الفرق ', N(s.Bank.Difference), '. قد تكون حركة بنك لم تُسجَّل في البرنامج.')]
@@ -102,10 +148,9 @@ function home() {
       s.Month.Known && [row('مشتريات الشهر', s.Month.Spent, 'soft'), row('حُوّل للمندوبين في الشهر', s.Month.Issued, 'soft')],
       row('كل ما على المطاعم من كل الشهور', s.Debt, 'soft'),
       h('button', { class: 'full gap', onclick: () => go(customersView) }, 'تفصيل المطاعم')),
-    h('button', { class: 'full', onclick: () => go(log) }, `ما سجّلته (${entries.length})`),
+    h('div', { class: 'two' }, h('button', { onclick: () => go(log) }, `ما سجّلته (${entries.length})`), h('button', { onclick: () => shareText(M.text(setup, s, today())) }, 'ملخص واتساب')),
     h('p', { class: 'soft' }, 'بيانات البرنامج حتى ', N(when(setup.CreatedAt)), '، ومعها ما سجّلته بعدها.'),
-    h('div', { class: 'bar' }, h('div', null, h('button', { class: ready.length ? '' : 'main', onclick: () => shareText(M.text(setup, s, today())) }, 'ملخص واتساب'),
-      ready.length > 0 && h('button', { class: 'main', onclick: () => send(ready) }, `إرسال للبرنامج (${ready.length})`)))
+    homeBar(live)
   ];
 }
 const when = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };

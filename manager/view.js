@@ -34,7 +34,7 @@ async function wipe(why) {
 // الفاتورة والكشف والتقرير كما يطبعها البرنامج (ملف PDF من كود طباعته نفسه: الشعار والورق والختم).
 // الهاتف يطلبها مع «تحديث»، فيجهّزها البرنامج المفتوح ويرسلها مع اللقطة، ويحفظها الهاتف فتُفتح بعدها بلا اتصال.
 const DOCS_KEEP = 30;
-let docs = [];   // [{ Key, Doc, Id, Ver, Title, MadeAt, Pdf }]
+let docs = [];   // [{ Key, Doc, Id, Ver, Title, MadeAt, Pdf, Pages }] (Pages: صور الصفحات JPEG من البرنامج)
 let wants = [];  // [{ Doc, Id, Ver }] ينتظرها الهاتف (3 على الأكثر)
 const saveDocs = async () => { await vput('docs', docs); await vput('wants', wants); };
 /** يحفظ ما وصل في اللقطة، ويُخرج من الانتظار ما وصل ببصمته نفسها. */
@@ -43,7 +43,7 @@ async function takeDocs(s) {
   for (const d of s.Docs) {
     const k = VC.docKey(d), ver = d.Ver || '';
     if (docs.some(x => x.Key === k && x.Ver === ver && x.MadeAt === d.MadeAt)) continue;
-    docs = [{ Key: k, Doc: d.Doc, Id: d.Id || null, Ver: ver, Title: d.Title, MadeAt: d.MadeAt, Pdf: VC.unb64(d.Pdf) }, ...docs.filter(x => x.Key !== k)];
+    docs = [{ Key: k, Doc: d.Doc, Id: d.Id || null, Ver: ver, Title: d.Title, MadeAt: d.MadeAt, Pdf: VC.unb64(d.Pdf), Pages: (d.Pages || []).map(VC.unb64) }, ...docs.filter(x => x.Key !== k)];
     wants = wants.filter(w => !(VC.docKey(w) === k && (w.Ver || '') === ver));
   }
   docs = docs.slice(0, DOCS_KEEP);
@@ -337,11 +337,33 @@ async function sharePdf(doc, name) {
 }
 const pdfButton = (doc, name) => h('button', { class: 'full gap', onclick: () => sharePdf(doc(), name) }, T('مشاركة PDF'));
 
-/** المستند المطبوع: يُفتح من الهاتف، أو يُطلب من البرنامج. */
+/** روابط صور الصفحات، مرة واحدة لكل مستند (تُعاد عند كل رسم للشاشة). */
+const pageUrls = new Map();
+function pagesOf(d) {
+  const k = d.Key + '|' + d.MadeAt;
+  if (!pageUrls.has(k)) {
+    for (const [old, urls] of pageUrls) if (old.startsWith(d.Key + '|')) { urls.forEach(u => URL.revokeObjectURL(u)); pageUrls.delete(old); }
+    pageUrls.set(k, d.Pages.map(p => URL.createObjectURL(new Blob([p], { type: 'image/jpeg' }))));
+  }
+  return pageUrls.get(k);
+}
+/** الفاتورة تُطلب من البرنامج وحدها عند فتحها أول مرة (طلب المالك 2026-12-31: تظهر كما يطبعها البرنامج). */
+const autoAsked = new Set();
+function autoAsk(w) {
+  const k = VC.docKey(w) + '|' + (w.Ver || '');
+  if (!view.link || autoAsked.has(k) || docs.some(x => x.Key === VC.docKey(w) && x.Ver === (w.Ver || '')) || wants.some(x => VC.docKey(x) + '|' + (x.Ver || '') === k)) return;
+  autoAsked.add(k);
+  setTimeout(() => askDoc(w), 0);
+}
+/** المستند المطبوع: صور صفحاته داخل الشاشة كما يطبعها البرنامج، أو يُطلب من البرنامج. */
 function printedCard(w, name) {
   if (!w) return null;
   const k = VC.docKey(w), d = docs.find(x => x.Key === k && x.Ver === (w.Ver || ''));
   const asked = wants.some(x => VC.docKey(x) === k && (x.Ver || '') === (w.Ver || ''));
+  if (d && d.Pages && d.Pages.length) return h('div', { class: 'printed' },
+    pagesOf(d).map((u, n) => h('img', { class: 'page', src: u, alt: (name || d.Title) + (d.Pages.length > 1 ? ' ' + (n + 1) : '') })),
+    h('div', { class: 'row soft' }, h('span', null, T('كما يطبعه البرنامج')), h('span', null, T('جُهّز في '), N(when(d.MadeAt)))),
+    h('div', { class: 'two' }, h('button', { class: 'main', onclick: () => openPdf(d, name, true) }, T('مشاركة PDF')), h('button', { disabled: refreshing, onclick: () => askDoc(w) }, T('تحديث النسخة'))));
   if (d) return h('div', { class: 'card' }, h('b', null, T('كما يطبعه البرنامج')), h('div', { class: 'soft' }, T('جُهّز في '), N(when(d.MadeAt))),
     h('div', { class: 'two gap' }, h('button', { class: 'main', onclick: () => openPdf(d, name, false) }, T('عرض كما يُطبع')), h('button', { onclick: () => openPdf(d, name, true) }, T('مشاركة'))));
   return h('div', { class: 'card' }, h('b', null, T('كما يطبعه البرنامج')),
@@ -631,9 +653,14 @@ function invoiceScreen(i) {
     rows: i.Lines.map(l => ({ cells: [VC.itemName(l, i.Language), P.qtyText(l.Qty) + ' ' + l.Unit, M.fmt(l.Price), M.fmt(l.Total)], tone: 0 })),
     sums: [[L('الإجمالي'), M.fmt(i.Total)], [L('المدفوع'), M.fmt(i.Paid)], [L('المتبقي'), M.fmt(VC.left(i))]], foot: i.Notes
   });
+  const want = VC.wantOf(i, 'invoice'), printedName = T('فاتورة') + ' ' + i.Number + ' ' + (en ? i.CustomerEn || i.Customer : i.Customer);
+  if (want) autoAsk(want);
+  const k = want && VC.docKey(want), shown = !!want && docs.some(x => x.Key === k && x.Ver === (want.Ver || '') && x.Pages && x.Pages.length);
+  // حين تصل الصورة المطبوعة تكون هي الفاتورة، وتنزل بطاقة البيانات تحتها مطويّة
+  const fold = card => shown ? h('details', { class: 'card' }, h('summary', null, T('تفاصيل الفاتورة')), card) : card;
   return [vhead(T('فاتورة') + ' ' + i.Number),
-    printedCard(VC.wantOf(i, 'invoice'), T('فاتورة') + ' ' + i.Number + ' ' + (en ? i.CustomerEn || i.Customer : i.Customer)),
-    h('div', { class: 'card inv' },
+    printedCard(want, printedName),
+    fold(h('div', { class: shown ? 'inv' : 'card inv' },
       h('div', { class: 'inv-head' }, h('b', null, en ? s.CompanyEn || s.Company : s.Company), s.Phone && h('div', { class: 'soft num' }, s.Phone), s.Address && h('div', { class: 'soft' }, s.Address)),
       h('div', { class: 'row gap' }, h('span', null, T('رقم الفاتورة')), h('b', { class: 'num' }, i.Number)),
       i.Manual && vrow('رقم الدفتر', i.Manual, 'soft'),
@@ -649,8 +676,8 @@ function invoiceScreen(i) {
       h('div', { class: 'row gap' }, h('span', null, T('الحالة')), h('span', { class: 'tag' + (i.State === 3 ? ' warn' : '') }, T(VC.stateText(i)), i.State === 3 && i.Overdue ? ' ' + T('({0} يوم)', i.Overdue) : '')),
       h('div', { class: 'row soft' }, h('span', null, T('الحالة في يوم البيانات')), N(s.To)),
       h('div', { class: 'row soft' }, h('span', null, T('تاريخ الاستحقاق')), N(i.Due)),
-      i.Notes && h('div', { class: 'soft gap' }, i.Notes)),
-    pdfButton(doc, T('فاتورة') + ' ' + i.Number + ' ' + (en ? i.CustomerEn || i.Customer : i.Customer)),
+      i.Notes && h('div', { class: 'soft gap' }, i.Notes))),
+    !shown && pdfButton(doc, printedName),
     h('p', { class: 'soft' }, T('للعرض فقط. أي تعديل يكون من البرنامج نفسه.'))];
 }
 

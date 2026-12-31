@@ -41,7 +41,7 @@
     'اختر المندوب الذي استلم الكاش.': 'Choose the courier who received the cash.', 'الفاتورة المختارة ليست فاتورة مفتوحة لهذا المطعم.': 'The chosen invoice is not an open invoice of this restaurant.',
     'المبلغ أكبر من المتبقي على الفاتورة.': 'The amount is more than what is left on the invoice.', 'اختر جهة الدفع.': 'Choose where it was paid from.',
     'اختر المندوب الذي دفع المصروف.': 'Choose the courier who paid.', 'اختر قسم المصروف التشغيلي.': 'Choose the operating expense section.',
-    'كما يطبعه البرنامج': 'As the program prints it', 'جُهّز في ': 'Prepared at ', 'عرض كما يُطبع': 'View as printed', 'مشاركة': 'Share',
+    'كما يطبعه البرنامج': 'As the program prints it', 'تفاصيل الفاتورة': 'Invoice details', 'تحديث النسخة': 'Refresh copy', 'جُهّز في ': 'Prepared at ', 'عرض كما يُطبع': 'View as printed', 'مشاركة': 'Share',
     'طُلب من البرنامج. يصل خلال دقيقة تقريباً.': 'Requested from the program. It arrives in about a minute.',
     'ينتظر البرنامج: يصل حين يُفتح البرنامج في المكتب.': 'Waiting for the program: it arrives when the program is opened at the office.',
     'الشكل نفسه الذي يطبعه البرنامج: الشعار والورق والختم.': 'The same look the program prints: logo, letterhead and stamp.',

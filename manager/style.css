@@ -33,3 +33,17 @@ table.rep tr.t2 td { color:var(--warn); }
 table.rep tr.t3 td { color:var(--bad); }
 table.rep tr.t4 td { font-weight:700; border-top:2px solid var(--line); }
 table.rep tr.t5 td { color:var(--soft); }
+/* الفاتورة كما يطبعها البرنامج: صور الصفحات بعرض الشاشة */
+.printed { margin:0 0 12px; }
+.printed img.page { display:block; width:100%; height:auto; background:#fff; border:1px solid var(--line); border-radius:8px; margin:0 0 8px; }
+.printed .row { margin:2px 2px 8px; font-size:13px; }
+/* الشاشة الأولى: مربعات الأرقام والتسجيل السريع، وشريط الأقسام في الأسفل */
+.tiles { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; }
+.tile { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:start; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; min-height:0; font-weight:400; }
+.tile-num { font-size:21px; font-weight:700; }
+.small { font-size:12px; }
+.alert { display:flex; justify-content:space-between; align-items:center; background:var(--warnbg); color:var(--warn); border-color:transparent; margin-bottom:6px; }
+.quicks { display:grid; grid-template-columns:repeat(5, 1fr); gap:6px; }
+.quick { display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 2px; font-size:12px; font-weight:600; min-height:0; }
+.quick .ic { font-size:22px; line-height:1; }
+.bad { color:var(--bad); }
