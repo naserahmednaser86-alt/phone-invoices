@@ -149,7 +149,64 @@
     return L.join('\n');
   }
 
-  const api = { KINDS, SOURCES, money, fmt, amount, monthOf, isReading, counted, cleanCode, keyOf, setupId, openSetup, sealReport, exportEntry, problems, arrived, waiting, summary, text };
+  // ---------------------------------------------------------------- الشاشة الأولى (طلب المالك 2027-01-01: «يفهمها من يفتحها»)
+  /** العدد مع معدوده كما يُقال: يوماً واحداً، يومين، 3 أيام، 11 يوماً. */
+  function count(n, one, two, few, many) {
+    return n === 1 ? one : n === 2 ? two : n >= 3 && n <= 10 ? n + ' ' + few : n + ' ' + many;
+  }
+  const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / 864e5);
+  /** منذ متى وصلت آخر بيانات من البرنامج، بكلمات. Level: ok حتى نصف ساعة، warn حتى 6 ساعات، bad بعدها. */
+  function freshness(at, now) {
+    const min = Math.max(0, Math.floor((now - at) / 6e4));
+    const ago = min < 2 ? 'الآن' : min < 60 ? 'قبل ' + count(min, 'دقيقة', 'دقيقتين', 'دقائق', 'دقيقة')
+      : min < 1440 ? 'قبل ' + count(Math.floor(min / 60), 'ساعة', 'ساعتين', 'ساعات', 'ساعة') : 'قبل ' + count(Math.floor(min / 1440), 'يوم', 'يومين', 'أيام', 'يوماً');
+    return min <= 30 ? { Level: 'ok', Text: 'محدّث ' + ago } : min <= 360 ? { Level: 'warn', Text: 'آخر تحديث ' + ago }
+      : { Level: 'bad', Text: 'آخر تحديث ' + ago + '. هل البرنامج مغلق؟' };
+  }
+  /**
+   * جملة المدة وما يحتاج المدير. o = { From, To, Label, Today, Live: { Sales, Paid, Late: [{ Customer, Due, Left }] } | null, Ready, Counted }.
+   * الجملة أجزاء: { t } نص و{ n } رقم (يُعرض بتنسيق المبالغ). كل أمر: Level وKey وTitle وSub (أجزاء) وActions [[مفتاح، نص]].
+   */
+  function brief(s, o) {
+    const tasks = [], live = o.Live || null, inSpan = d => d >= o.From && d <= o.To;
+    if (o.Ready) tasks.push({ Level: 'warn', Key: 'send', Title: 'ما سجّلته لم يصل البرنامج بعد', Sub: [{ t: count(o.Ready, 'عملية واحدة تنتظر', 'عمليتان تنتظران', 'عمليات تنتظر', 'عملية تنتظر') + ' الإرسال' }], Actions: [['send', 'أرسل الآن']] });
+    for (const c of s.Couriers.filter(x => x.Left < 0).sort((a, b) => a.Left - b.Left))
+      tasks.push({ Level: 'bad', Key: 'courier', Id: c.Id, Title: c.Name + ' صرف أكثر مما معه', Sub: [{ t: 'ناقص ' }, { n: -c.Left }, { t: '. له عند الشركة هذا المبلغ.' }], Actions: [['transfer', 'حوّلت له'], ['courier', 'التفاصيل']] });
+    if (live && live.Late && live.Late.length) {
+      const by = new Map();
+      for (const i of live.Late) {
+        const k = i.Customer || 'مطعم';
+        if (!by.has(k)) by.set(k, { Customer: k, Left: 0, N: 0, Days: 0 });
+        const r = by.get(k);
+        r.Left = money(r.Left + i.Left); r.N++; r.Days = Math.max(r.Days, i.Due ? daysBetween(i.Due, o.Today) : 0);
+      }
+      const list = [...by.values()].sort((a, b) => b.Left - a.Left);
+      for (const r of list.slice(0, 3))
+        tasks.push({ Level: 'warn', Key: 'late', Customer: r.Customer, Left: r.Left, Title: r.Customer + (r.Days > 0 ? ' متأخر ' + count(r.Days, 'يوماً واحداً', 'يومين', 'أيام', 'يوماً') : ' تأخر عن موعده'),
+          Sub: [{ t: 'عليه ' }, { n: r.Left }, { t: ' من ' + count(r.N, 'فاتورة واحدة', 'فاتورتين', 'فواتير', 'فاتورة') }], Actions: [['remind', 'ذكّره واتساب'], ['invoices', 'فواتيره']] });
+      if (list.length > 3) tasks.push({ Level: 'warn', Key: 'more-late', Title: count(list.length - 3, 'مطعم آخر متأخر', 'مطعمان آخران متأخران', 'مطاعم أخرى متأخرة', 'مطعماً آخر متأخراً'), Sub: [], Actions: [['invoices', 'عرضها']] });
+    }
+    if (s.Bank.Date && s.Bank.Difference !== 0)
+      tasks.push({ Level: 'warn', Key: 'bank', Title: 'رصيد البنك لا يطابق البرنامج', Sub: [{ t: 'الفرق ' }, { n: s.Bank.Difference }, { t: '. قد تكون حركة بنك لم تُسجَّل.' }], Actions: [['bank', 'اكتب الرصيد الآن']] });
+    if (o.Counted != null) tasks.push({ Level: 'info', Key: 'count', Title: 'جرد لم تنتهِ منه', Sub: [{ t: 'عُدّ ' + count(o.Counted, 'صنف واحد', 'صنفان', 'أصناف', 'صنفاً') + ' حتى الآن' }], Actions: [['count', 'أكمل الجرد']] });
+
+    const say = [], t = x => say.push({ t: x }), n = x => say.push({ n: x });
+    if (live && live.Sales) {
+      if (live.Sales.Count) { t('بعتم ' + o.Label + ' '); n(live.Sales.Total); t(' في ' + count(live.Sales.Count, 'فاتورة واحدة', 'فاتورتين', 'فواتير', 'فاتورة')); }
+      else t('لا مبيعات ' + o.Label + ' بعد');
+      if (live.Paid && live.Paid.Count) { t('، وحصّلتم '); n(live.Paid.Total); }
+      t('. ');
+    } else {
+      const spent = money(sum(s.Couriers, c => sum(c.Days.filter(d => inSpan(d.Date)), d => d.Spent)) + sum((s.Direct || []).filter(d => inSpan(d.Date)), d => d.Spent));
+      if (spent) { t('المشتريات ' + o.Label + ' '); n(spent); t('، ومع المندوبين الآن '); n(s.Today.Left); t('. '); }
+      else if (s.Today.Left) { t('مع المندوبين الآن '); n(s.Today.Left); t('. '); }
+    }
+    const k = tasks.filter(x => x.Level !== 'info').length;
+    t(k ? count(k, 'هناك أمر واحد يحتاجك.', 'هناك أمران يحتاجانك.', 'أمور تحتاجك.', 'أمراً يحتاجك.').replace(/^(\d+)/, 'هناك $1') : 'كل شيء تمام.');
+    return { Say: say, Tasks: tasks, Calm: !k };
+  }
+
+  const api = { KINDS, SOURCES, money, fmt, amount, monthOf, isReading, counted, cleanCode, keyOf, setupId, openSetup, sealReport, exportEntry, problems, arrived, waiting, summary, text, count, freshness, brief };
   root.ManagerCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
