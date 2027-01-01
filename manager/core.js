@@ -66,7 +66,25 @@
     return p;
   }
   /** صارت في البرنامج: أثرها داخل أرصدته، فلا تُحسب هنا ثانية. */
-  const arrived = (setup, e) => !!(setup && (setup.Imported || []).includes(e.Id));
+  // ArrivedAt يُكتب على العملية نفسها أول مرة يظهر رقمها في ملف بيانات (فحص الخبراء 2027-01-01): البرنامج يحفظ آخر 5000 رقم فقط،
+  // فلو اعتمد الهاتف على القائمة وحدها لحسب العملية القديمة مرة ثانية بعد خروج رقمها منها. البرنامج لا يحذف رقماً من القائمة أبداً.
+  const arrived = (setup, e) => !!e.ArrivedAt || !!(setup && (setup.Imported || []).includes(e.Id));
+  /** المتأخرات بعد طرح ما دفعه المطعم ولم يصل شاشة العرض بعد (الأقدم استحقاقاً أولاً)، فلا يُذكَّر مطعم دفع للتو (فحص الخبراء 2027-01-01).
+   *  late: [{ CustomerId, Customer, Due, Left }]، paid: { [CustomerId]: مبلغ }. */
+  const lateAfter = (late, paid) => {
+    const rest = Object.assign({}, paid), out = [];
+    for (const i of [...late].sort((a, b) => (a.Due || '').localeCompare(b.Due || ''))) {
+      const take = Math.min(rest[i.CustomerId] || 0, i.Left);
+      if (take) rest[i.CustomerId] = money(rest[i.CustomerId] - take);
+      const left = money(i.Left - take);
+      if (left > 0.0005) out.push(Object.assign({}, i, { Left: left }));
+    }
+    return out;
+  };
+  /** العمليات التي ظهر رقمها في هذا الملف لأول مرة، وعليها ArrivedAt: تُحفظ هكذا على الهاتف. */
+  const settle = (setup, entries) => entries.filter(e => !e.ArrivedAt && (setup.Imported || []).includes(e.Id)).map(e => Object.assign({}, e, { ArrivedAt: setup.CreatedAt }));
+  /** أُرسلت قبل أن يُصنع ملف البيانات هذا، ولم تظهر فيه: لم يسجّلها البرنامج (رُفضت أو لم تُستورد بعد). */
+  const unrecorded = (setup, e) => !isReading(e) && !!e.SentAt && !arrived(setup, e) && e.UpdatedAt <= e.SentAt && at(e.SentAt) < at(setup.CreatedAt);
   const waiting = (setup, e) => isReading(e) ? !e.SentAt || e.UpdatedAt > e.SentAt : !arrived(setup, e) && (!e.SentAt || e.UpdatedAt > e.SentAt);
 
   // ---------------------------------------------------------------- الحساب
@@ -119,13 +137,20 @@
     const last = ok.filter(e => e.Kind === 'bank').sort((a, b) => a.Date.localeCompare(b.Date) || a.UpdatedAt.localeCompare(b.UpdatedAt)).pop() || null;
     const bankMoves = list => sum(list, e => e.Kind === 'transfer' && e.From === 2 ? -e.Amount : e.Kind === 'payment' && e.Into === 2 ? e.Amount : 0);
     const program = money(setup.BankBalance + bankMoves(open));
-    // بعد قراءة الرصيد: ما سجّله المدير من حركات البنك بعدها، وصل البرنامج أو لم يصل
-    const bank = last ? money(last.Amount + bankMoves(ok.filter(e => e.CreatedAt > last.UpdatedAt && e.Date >= last.Date))) : program;
+    // بعد قراءة الرصيد: ما سجّله المدير من حركات البنك بعدها، وصل البرنامج أو لم يصل.
+    // «بعدها» بيوم الحركة ثم بوقت تسجيلها أول مرة، لا بآخر تعديل للقراءة (تعديل ملاحظة كان يُسقط حركات قبله).
+    const later = e => e.Date > last.Date || (e.Date === last.Date && at(e.CreatedAt) > at(last.CreatedAt));
+    const bank = last ? money(last.Amount + bankMoves(ok.filter(later))) : program;
+    // الفرق كما يحسبه البرنامج: القراءة مقابل رصيده آخر يوم القراءة، لا رصيده اليوم (فحص الخبراء 2027-01-01).
+    // ما لم يصل البرنامج من حركات الهاتف حتى ذلك اليوم يُضاف إليه، لأنه في البنك فعلاً.
+    const onDay = last && (setup.BankDays || []).filter(d => d.Date <= last.Date).pop();
+    const atReading = !last ? program : onDay && last.Date < setup.CreatedAt.slice(0, 10)
+      ? money(onDay.Balance + bankMoves(open.filter(e => e.Date <= last.Date))) : money(program - bankMoves(ok.filter(later)));
 
     const today_ = { Issued: sum(couriers, c => c.IssuedToday), Spent: money(sum(couriers, c => c.SpentToday) + (directToday ? directToday.Spent : 0)), Left: sum(couriers, c => Math.max(0, c.Left)) }; // من صرف أكثر مما معه لا يُنقص ما مع غيره
     return {
       Couriers: couriers, Customers: customers, Today: today_, Direct: direct,
-      Bank: { Now: bank, Program: program, Difference: money(bank - program), Date: last ? last.Date : null },
+      Bank: { Now: bank, Program: program, Difference: last ? money(last.Amount - atReading) : 0, Date: last ? last.Date : null },
       Month: {
         Key: month, Total: sum(customers, c => c.Now.Total), Paid: sum(customers, c => c.Now.Paid), Left: sum(customers, c => c.Now.Left),
         Issued: sum(couriers, c => c.IssuedMonth), Spent: money(sum(couriers, c => c.SpentMonth) + sum(direct.filter(d => inMonth(d.Date)), d => d.Spent)),
@@ -170,6 +195,9 @@
   function brief(s, o) {
     const tasks = [], live = o.Live || null, inSpan = d => d >= o.From && d <= o.To;
     if (o.Ready) tasks.push({ Level: 'warn', Key: 'send', Title: 'ما سجّلته لم يصل البرنامج بعد', Sub: [{ t: count(o.Ready, 'عملية واحدة تنتظر', 'عمليتان تنتظران', 'عمليات تنتظر', 'عملية تنتظر') + ' الإرسال' }], Actions: [['send', 'أرسل الآن']] });
+    if (o.Unrecorded) tasks.push({ Level: 'warn', Key: 'unrecorded', Title: 'أرسلتها ولم تظهر في بيانات البرنامج',
+      Sub: [{ t: count(o.Unrecorded, 'عملية واحدة أُرسلت', 'عمليتان أُرسلتا', 'عمليات أُرسلت', 'عملية أُرسلت') + ' قبل آخر ملف بيانات ولم تُسجَّل فيه. قد تكون رُفضت، أو لم تُستورد بعد.' }],
+      Actions: [['resend', 'أرسلها مرة أخرى'], ['log', 'عرضها']] });
     for (const c of s.Couriers.filter(x => x.Left < 0).sort((a, b) => a.Left - b.Left))
       tasks.push({ Level: 'bad', Key: 'courier', Id: c.Id, Title: c.Name + ' صرف أكثر مما معه', Sub: [{ t: 'ناقص ' }, { n: -c.Left }, { t: '. له عند الشركة هذا المبلغ.' }], Actions: [['transfer', 'حوّلت له'], ['courier', 'التفاصيل']] });
     if (live && live.Late && live.Late.length) {
@@ -184,7 +212,7 @@
       for (const r of list.slice(0, 3))
         tasks.push({ Level: 'warn', Key: 'late', Customer: r.Customer, Left: r.Left, Title: r.Customer + (r.Days > 0 ? ' متأخر ' + count(r.Days, 'يوماً واحداً', 'يومين', 'أيام', 'يوماً') : ' تأخر عن موعده'),
           Sub: [{ t: 'عليه ' }, { n: r.Left }, { t: ' من ' + count(r.N, 'فاتورة واحدة', 'فاتورتين', 'فواتير', 'فاتورة') }], Actions: [['remind', 'ذكّره واتساب'], ['invoices', 'فواتيره']] });
-      if (list.length > 3) tasks.push({ Level: 'warn', Key: 'more-late', Title: count(list.length - 3, 'مطعم آخر متأخر', 'مطعمان آخران متأخران', 'مطاعم أخرى متأخرة', 'مطعماً آخر متأخراً'), Sub: [], Actions: [['invoices', 'عرضها']] });
+      if (list.length > 3) tasks.push({ Level: 'warn', Key: 'more-late', Title: count(list.length - 3, 'مطعم آخر متأخر', 'مطعمان آخران متأخران', 'مطاعم أخرى متأخرة', 'مطعماً آخر متأخراً'), Sub: [], Actions: [['late', 'عرضها']] });
     }
     if (s.Bank.Date && s.Bank.Difference !== 0)
       tasks.push({ Level: 'warn', Key: 'bank', Title: 'رصيد البنك لا يطابق البرنامج', Sub: [{ t: 'الفرق ' }, { n: s.Bank.Difference }, { t: '. قد تكون حركة بنك لم تُسجَّل.' }], Actions: [['bank', 'اكتب الرصيد الآن']] });
@@ -206,7 +234,7 @@
     return { Say: say, Tasks: tasks, Calm: !k };
   }
 
-  const api = { KINDS, SOURCES, money, fmt, amount, monthOf, isReading, counted, cleanCode, keyOf, setupId, openSetup, sealReport, exportEntry, problems, arrived, waiting, summary, text, count, freshness, brief };
+  const api = { KINDS, SOURCES, money, fmt, amount, monthOf, isReading, counted, cleanCode, keyOf, setupId, openSetup, sealReport, exportEntry, problems, arrived, waiting, settle, unrecorded, lateAfter, summary, text, count, freshness, brief };
   root.ManagerCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

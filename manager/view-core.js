@@ -159,6 +159,8 @@
     return changed;
   }
   /** ما يُرسل الآن: المنتظِر (الأقدم أولاً). */
+  /** ما يبقى على الهاتف حين يُمسح الربط: كل عملية لم يحسمها البرنامج، لتُرسل من جديد بعد الربط. */
+  const keepOnWipe = list => list.filter(o => o.State === OP_WAIT || o.State === OP_WARNING).map(o => Object.assign({}, o, { Sent: false }));
   const opsToSend = list => list.filter(o => o.State === OP_WAIT).sort((a, b) => a.MadeAt - b.MadeAt).map(o => o.Op);
 
   // ---------------------------------------------------------------- المستندات المطبوعة (يجهّزها البرنامج بكود طباعته)
@@ -320,7 +322,7 @@
   const api = {
     norm, SECTIONS, sectionsOf, reportsIn, statements, findRows, numericColumn, pdf, fileName,
     SNAPSHOT, BIND, ACK, REQUEST, hex, b64, unb64, decodeCode, inviteKey, newPhoneKey, deviceKey, bindName, ackName, snapName, bindFile, openAck, openSnap, requestFile, openAs, verOf, wantOf, docKey,
-    MAX_REQUEST, MAX_OPS, NOTE_MAX, REF_MAX, COLLECT, EXPENSE, OP_WAIT, OP_DONE, OP_REFUSED, OP_WARNING, canCollect, canSpend, newId, wireOp, openInvoices, opProblem, takeOps, opsToSend,
+    MAX_REQUEST, MAX_OPS, NOTE_MAX, REF_MAX, COLLECT, EXPENSE, OP_WAIT, OP_DONE, OP_REFUSED, OP_WARNING, canCollect, canSpend, newId, wireOp, openInvoices, opProblem, takeOps, opsToSend, keepOnWipe,
     call, put, get, money, sum, METHODS, PAID_FROM, STATES, stateText, methodText, fromText, left, findInvoices, findPurchases, findCosts, findPayments, totals, byDay, itemName
   };
   root.ViewCore = api;

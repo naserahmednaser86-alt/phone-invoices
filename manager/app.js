@@ -2,7 +2,7 @@
 // «شاشة العرض» (view.js) وحدها تتصل بخادم جوجل الخاص بالشركة، لتقرأ ما ينشره البرنامج.
 'use strict';
 const P = PhoneCore, M = ManagerCore, $ = s => document.querySelector(s), app = $('#app');
-const VERSION = 8; // مع رقم APP في sw.js
+const VERSION = 9; // مع رقم APP في sw.js
 let setup = null, link = null, entries = [], month = '', fresh = false, atHome = false;
 
 // ------------------------------------------------------------------ التخزين
@@ -85,8 +85,15 @@ function liveToday(from, to) {
     at: s.CreatedAt, day: s.To, tabs: VC.sectionsOf(s),
     sales: show.Invoices ? VC.totals.invoices(VC.findInvoices(s, '', from, to)) : null,
     paid: show.Collections ? VC.totals.payments(VC.findPayments(s, '', from, to)) : null,
-    late: late.map(i => ({ Customer: i.Customer, Due: i.Due, Left: VC.left(i) }))
+    late: M.lateAfter(late.map(i => ({ CustomerId: i.CustomerId, Customer: i.Customer, Due: i.Due, Left: VC.left(i) })), paidSince(s.CreatedAt))
   };
+}
+/** ما سجّله المدير من تحصيل ولم تشمله لقطة العرض بعد: من ملف المدير ومن شاشة العرض. */
+function paidSince(at) {
+  const out = {}, add = (id, n) => { if (id) out[id] = (out[id] || 0) + (Number(n) || 0); };
+  for (const e of entries) if (e.Kind === 'payment' && (!e.ArrivedAt || Date.parse(e.ArrivedAt) > Date.parse(at))) add(e.CustomerId, e.Amount);
+  if (typeof ops !== 'undefined') for (const o of ops) if (o.Op.Kind === VC.COLLECT && (o.State === VC.OP_WAIT || o.State === VC.OP_WARNING)) add(o.Op.CustomerId, o.Op.Amount);
+  return out;
 }
 /** يفتح شاشة العرض على قسم بعينه، وببحث إن أُعطي. */
 const openTab = (tab, q) => { if (typeof view !== 'undefined' && tab) { view.tab = tab; view.q = q || ''; view.range = q ? 'all' : 'today'; } openView(); };
@@ -135,12 +142,15 @@ function remind(task) {
   const t = `السلام عليكم، تذكير لطيف بحساب ${task.Customer}: المتبقي ${M.fmt(task.Left)}. شكراً لكم.${setup.Company ? '\n' + setup.Company : ''}`;
   shareText(t);
 }
-function doTask(task, key, ready) {
+function doTask(task, key, ready, lost) {
   if (key === 'send') send(ready);
+  else if (key === 'resend') send(lost);
+  else if (key === 'log') go(log);
   else if (key === 'transfer') create('transfer', { CourierId: task.Id });
   else if (key === 'courier') go(() => courierView(task.Id));
   else if (key === 'remind') remind(task);
   else if (key === 'invoices') openTab('invoices', task.Customer);
+  else if (key === 'late') go(customersView);
   else if (key === 'bank') create('bank');
   else if (key === 'count') countView(openCount());
 }
@@ -152,10 +162,13 @@ function home() {
       h('p', { class: 'soft' }, 'اطلب من صاحب البرنامج «ملف بيانات المدير» و«رمز الربط». احفظ الملف في «الملفات»، ثم افتحه من هنا واكتب الرمز مرة واحدة.'),
       h('button', { class: 'main full', onclick: pickSetup }, 'فتح ملف البيانات'))];
   const s = M.summary(setup, entries, today(), month), ready = entries.filter(e => M.waiting(setup, e) && !M.problems(e).length);
+  const lost = entries.filter(e => M.unrecorded(setup, e));
   const [from, to, label] = spanDays(), live = liveToday(from, to), counting = openCount();
-  const b = M.brief(s, { From: from, To: to, Label: label, Today: today(), Ready: ready.length, Counted: counting ? M.counted(counting).length : null,
+  const b = M.brief(s, { From: from, To: to, Label: label, Today: today(), Ready: ready.length, Unrecorded: lost.length, Counted: counting ? M.counted(counting).length : null,
     Live: live && { Sales: live.sales, Paid: live.paid, Late: live.late } });
   const f = live ? M.freshness(Date.parse(live.at), Date.now()) : { Level: 'warn', Text: 'من ملف البيانات بتاريخ ' + when(setup.CreatedAt) };
+  // الأرصدة الثلاثة من ملف البيانات لا من شاشة العرض: يُكتب تاريخه فوقها دائماً، ولا تصفها نقطة «محدّث» (فحص الخبراء 2027-01-01)
+  const fileAge = M.freshness(Date.parse(setup.CreatedAt), Date.now());
   const hour = new Date().getHours();
   return [
     h('header', { class: 'home-head' }, h('div', null, h('div', { class: 'soft small' }, dayName(today())), h('h1', null, hour < 12 ? 'صباح الخير' : 'مساء الخير')),
@@ -165,9 +178,10 @@ function home() {
     h('p', { class: 'say', 'aria-live': 'polite' }, say(b.Say)),
     b.Tasks.length ? [h('h2', null, 'يحتاج انتباهك'),
       b.Tasks.map(x => h('div', { class: 'task ' + x.Level }, h('b', null, x.Title), x.Sub.length ? h('div', { class: 'soft' }, say(x.Sub)) : null,
-        h('div', { class: 'acts' }, x.Actions.map(([k, t], i) => h('button', { class: i ? null : 'main', onclick: () => doTask(x, k, ready) }, t)))))]
+        h('div', { class: 'acts' }, x.Actions.map(([k, t], i) => h('button', { class: i ? null : 'main', onclick: () => doTask(x, k, ready, lost) }, t)))))]
       : h('div', { class: 'calm' }, h('span', { 'aria-hidden': 'true' }, '✓'), ' لا شيء ينتظرك الآن'),
-    h('h2', null, 'الآن'),
+    h('h2', null, 'الأرصدة'),
+    h('p', { class: 'soft small' + (fileAge.Level === 'ok' ? '' : ' warn-text') }, 'من ملف البيانات بتاريخ ' + when(setup.CreatedAt) + '، مع ما سجّلته بعده.'),
     h('div', { class: 'tiles' },
       tile('لك عند المطاعم', s.Debt, 'كل الشهور', () => go(customersView)),
       tile('رصيد البنك', s.Bank.Now, s.Bank.Date ? 'آخر رصيد كتبته' : 'حسب البرنامج', () => go(moneyView)),
@@ -263,7 +277,7 @@ function countView(source) {
     e.Done = true;
     await keep();
     history.back();
-    toast('الجرد جاهز. اضغط «إرسال للبرنامج».', 5000);
+    toast('الجرد جاهز. اضغط «أرسل الآن» في الشاشة الأولى.', 5000);
   };
   const remove = async () => {
     if (!confirm(e.SentAt ? 'حذف هذا الجرد من الهاتف؟ أُرسل من قبل، وما اعتمده البرنامج لا يتأثر.' : 'حذف هذا الجرد من الهاتف؟')) return;
@@ -459,11 +473,18 @@ async function loadSetup(bytes) {
   };
   go(() => [head('رمز الربط'), h('div', { class: 'card' }, h('p', { class: 'soft' }, setup ? 'هذا الملف برمز جديد. ' : '', 'اكتب الرمز الذي أرسله صاحب البرنامج. يُكتب مرة واحدة.'), input, h('button', { class: 'main full gap', onclick: open }, 'ربط'))]);
 }
+/** ما ظهر رقمه في ملف البيانات يُحفظ على العملية نفسها أنه وصل، فلا يُحسب ثانية إن خرج رقمه من قائمة البرنامج لاحقاً. */
+async function settleArrived() {
+  const done = M.settle(setup, entries);
+  for (const e of done) await put('entries', e);
+  if (done.length) entries = entries.map(e => done.find(x => x.Id === e.Id) || e);
+}
 async function accept(s, l) {
   if (setup && link && link.Id.join() === l.Id.join() && Date.parse(s.CreatedAt) < Date.parse(setup.CreatedAt)) { toast('هذا الملف أقدم من البيانات الموجودة. لم يتغير شيء.', 5000); return; }
   await put('kv', s, 'setup');
   await put('kv', l, 'link');
   setup = s; link = l;
+  await settleArrived();
   paint();
   toast(`البيانات جاهزة: ${s.Customers.length} مطعم، ${s.Couriers.length} مندوب.`, 5000);
 }
@@ -519,6 +540,7 @@ document.addEventListener('visibilitychange', () => {
     setup = await store('kv', 'readonly', o => o.get('setup')) || null;
     link = await store('kv', 'readonly', o => o.get('link')) || null;
     entries = await store('entries', 'readonly', o => o.getAll()) || [];
+    if (setup) await settleArrived();
   } catch (e) { toast('تعذر فتح ذاكرة التطبيق. لا تستخدم التصفح الخاص.', 8000); }
   paint();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

@@ -3,7 +3,7 @@
 'use strict';
 const C = PhoneCore, $ = s => document.querySelector(s), app = $('#app');
 const OCR_CACHE = 'vegflow-phone-ocr-7.0.0';
-const VERSION = 6; // مع رقم APP في sw.js
+const VERSION = 7; // مع رقم APP في sw.js
 let fresh = false, atHome = false;
 const OCR_FILES = ['ocr/tesseract.min.js', 'ocr/worker.min.js', 'ocr/tesseract-core-simd-lstm.wasm.js', 'ocr/ara.traineddata.gz', 'ocr/eng.traineddata.gz'];
 let setup = null, docs = [], doc = null, rawText = '', saveTimer = 0;

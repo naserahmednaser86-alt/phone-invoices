@@ -23,11 +23,17 @@ const vput = (k, v) => vkv('readwrite', o => o.put(v, k));
 const vdel = k => vkv('readwrite', o => o.delete(k));
 const bytesOf = a => Uint8Array.from(a);
 
+/** العمليات التي لم يحسمها البرنامج بعد (تنتظر أو عليها تنبيه). */
+const unfinished = () => VC.keepOnWipe(ops);
 async function wipe(why) {
-  await vdel('link'); await vdel('pending'); await vdel('snap'); await vdel('docs'); await vdel('wants'); await vdel('ops');
-  docs = []; wants = []; ops = [];
+  // ما سجّله المدير ولم يحسمه البرنامج لا يُمسح مع الربط أبداً (فحص الخبراء 2027-01-01: كان يضيع تحصيل ومصروف بلا تنبيه).
+  // يبقى على الهاتف، ويُرسل وحده بعد الربط من جديد. البرنامج لا يسجّل العملية الواحدة مرتين (رقمها ثابت).
+  const keep = unfinished();
+  await vdel('link'); await vdel('pending'); await vdel('snap'); await vdel('docs'); await vdel('wants');
+  docs = []; wants = []; ops = keep;
+  if (keep.length) await saveOps(); else await vdel('ops');
   view = Object.assign(view, { link: null, pending: null, snap: null, deskSeen: null });
-  if (why) toast(why, 8000);
+  if (why) toast(keep.length ? why + ' ' + T('بقيت على الهاتف {0} عملية لم تصل البرنامج، وتُرسل وحدها بعد الربط من جديد.', keep.length) : why, 10000);
 }
 
 // ------------------------------------------------------------------ المستندات المطبوعة
@@ -732,7 +738,8 @@ function viewSettings() {
     h('div', { class: 'card' }, vrow('اسم الهاتف', view.link.name || 'هاتف المدير'), h('div', { class: 'row soft' }, h('span', null, T('رُبط في')), N(when(view.link.at))),
       h('p', { class: 'soft' }, T('التحديث يصل وحده كل 3 دقائق والتطبيق مفتوح، أو بزر «تحديث».'))),
     h('button', { class: 'bad full', onclick: async () => {
-      if (!confirm(T('مسح شاشة العرض من هذا الهاتف؟ تحتاج بعدها رمز ربط جديداً. البرنامج لا يتأثر.'))) return;
+      const left = unfinished().length;
+      if (!confirm(T('مسح شاشة العرض من هذا الهاتف؟ تحتاج بعدها رمز ربط جديداً. البرنامج لا يتأثر.') + (left ? ' ' + T('{0} عملية لم تصل البرنامج بعد تبقى على الهاتف حتى الربط من جديد.', left) : ''))) return;
       await wipe(T('مُسحت شاشة العرض من هذا الهاتف.'));
       history.back();
     } }, T('مسح الربط من هذا الهاتف'))];
