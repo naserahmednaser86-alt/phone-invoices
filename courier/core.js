@@ -4,7 +4,10 @@
   'use strict';
   const P = root.PhoneCore || require('../core.js');
   const money = n => { const v = Math.round((Math.abs(n || 0) + Number.EPSILON) * 1000) / 1000; return n < 0 ? -v || 0 : v; };
-  const fmt = n => money(n).toFixed(3);
+  // كما يكتبها البرنامج (Money.Format: #,##0.000). للعرض فقط؛ حقول الإدخال تأخذ plain بلا فاصل (الفاصلة تُقرأ فاصلة عشرية).
+  const group = s => s.replace(/^(-?)(\d+)/, (x, sg, d) => sg + d.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+  const plain = n => money(n).toFixed(3);
+  const fmt = n => group(plain(n));
   const sum = (list, f) => money(list.reduce((a, x) => a + f(x), 0));
   const KINDS = { in: 'استلمت عهدة', buy: 'اشتريت', pay: 'سداد آجل', cost: 'نثريات', back: 'رجّعت للمكتب' };
   const MARKET = 'الشبرة';
@@ -146,7 +149,7 @@
     return [...map.values()];
   }
 
-  const api = { KINDS, MARKET, money, fmt, full, empty, lineTotal, linesTotal, paidOf, creditOf, partyKey, partyText, effect, problems, owedTo, debts, addDays, dayName, period, shift, balance, report, title, describe, text, backup, readBackup, merge };
+  const api = { KINDS, MARKET, money, fmt, plain, full, empty, lineTotal, linesTotal, paidOf, creditOf, partyKey, partyText, effect, problems, owedTo, debts, addDays, dayName, period, shift, balance, report, title, describe, text, backup, readBackup, merge };
   root.CourierCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

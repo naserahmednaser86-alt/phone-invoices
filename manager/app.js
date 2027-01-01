@@ -2,7 +2,7 @@
 // «شاشة العرض» (view.js) وحدها تتصل بخادم جوجل الخاص بالشركة، لتقرأ ما ينشره البرنامج.
 'use strict';
 const P = PhoneCore, M = ManagerCore, $ = s => document.querySelector(s), app = $('#app');
-const VERSION = 9; // مع رقم APP في sw.js
+const VERSION = 10; // مع رقم APP في sw.js
 let setup = null, link = null, entries = [], month = '', fresh = false, atHome = false;
 
 // ------------------------------------------------------------------ التخزين
@@ -82,7 +82,8 @@ function liveToday(from, to) {
   from = from || s.To; to = to || s.To;
   const late = show.Invoices ? (s.Invoices || []).filter(i => i.State === 3 && VC.left(i) > 0.0005) : [];
   return {
-    at: s.CreatedAt, day: s.To, tabs: VC.sectionsOf(s),
+    // البرنامج لا يعيد كتابة لقطة لم تتغير: إن كان مفتوحاً وسُئل الخادم للتو فالأرقام أحدث ما يكون
+    at: deskOn() && view.checkedAt > Date.parse(s.CreatedAt) ? new Date(view.checkedAt).toISOString() : s.CreatedAt, day: s.To, tabs: VC.sectionsOf(s),
     sales: show.Invoices ? VC.totals.invoices(VC.findInvoices(s, '', from, to)) : null,
     paid: show.Collections ? VC.totals.payments(VC.findPayments(s, '', from, to)) : null,
     late: M.lateAfter(late.map(i => ({ CustomerId: i.CustomerId, Customer: i.Customer, Due: i.Due, Left: VC.left(i) })), paidSince(s.CreatedAt))
@@ -154,9 +155,61 @@ function doTask(task, key, ready, lost) {
   else if (key === 'bank') create('bank');
   else if (key === 'count') countView(openCount());
 }
+// ------------------------------------------------------------------ إحصائية الشهر (طلب المالك 2027-01-01)
+// «تفتح الشاشة على الشهر الحالي او شهر اختاره، ويمكنك تغيير التاريخ فتتغير الأرقام الثلاثة على الفترة التي تختارها».
+// الأرقام من البرنامج نفسه في لقطة شاشة العرض (مبيعات ومشتريات وصافي الربح كما في تقرير «الأرباح»)، والهاتف يعرض فقط.
+let statPick = null; // { From, To, Custom } ، بلا اختيار = الشهر الحالي
+let statEdit = false;
+const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+const monthName = d => MONTHS[Number(d.slice(5, 7)) - 1] + ' ' + d.slice(0, 4);
+/** الفترة المطلوبة من البرنامج (غير الأشهر التي تصل وحدها). */
+const statAsk = () => statPick && statPick.Custom ? { From: statPick.From, To: statPick.To } : null;
+async function pickStat(p) {
+  statPick = p; statEdit = false;
+  try { await vput('statPick', p); } catch (e) { /* يبقى للجلسة */ }
+  paint();
+  if (p && p.Custom && !VC.statOf(view.snap, p.From, p.To)) refreshNow();
+}
+function statsCard() {
+  const title = h('b', null, 'المبيعات والمشتريات والمكسب');
+  const s = typeof view !== 'undefined' && view.link ? view.snap : null;
+  if (!s) return h('div', { class: 'card stats' }, title, h('p', { class: 'soft' }, 'تظهر بعد ربط «شاشة العرض» بالبرنامج من «المزيد».'));
+  const months = VC.statMonths(s);
+  if (!months.length) return h('div', { class: 'card stats' }, title, h('p', { class: 'soft' }, 'لم تصل الأرقام من البرنامج بعد. ثبّت آخر نسخة من البرنامج الرئيسي.'));
+  const custom = !!(statPick && statPick.Custom);
+  const m = !custom && statPick && months.find(x => x.From === statPick.From) || months[0];
+  const st = custom ? VC.statOf(s, statPick.From, statPick.To) : m;
+  const pick = h('select', { 'aria-label': 'الفترة', onchange: e => {
+    const v = e.target.value;
+    if (v === 'custom') { statEdit = true; paint(); return; }
+    pickStat(v === months[0].From ? null : { From: v, To: months.find(x => x.From === v).To });
+  } },
+  months.map((x, i) => h('option', { value: x.From, selected: !custom && x.From === m.From && !statEdit ? true : null }, i ? monthName(x.From) : 'هذا الشهر (' + monthName(x.From) + ')')),
+  h('option', { value: 'custom', selected: custom || statEdit ? true : null }, custom ? `من ${statPick.From} إلى ${statPick.To}` : 'فترة أخرى…'));
+  const rows = !st ? [h('p', { class: 'soft' }, 'يحسبها البرنامج الآن، وتظهر خلال ثوانٍ.')]
+    : [[ 'المبيعات', st.Sales ], [ 'المشتريات', st.Purchases ], [ 'المكسب (صافي الربح)', st.Net ]].map(([label, v]) =>
+      v == null ? h('div', { class: 'row soft' }, h('span', null, label), h('span', null, 'غير مسموح لهذا الهاتف'))
+        : h('div', { class: 'row' + (label.startsWith('المكسب') ? ' total' + (v < 0 ? ' bad' : '') : '') }, h('span', null, label), N(v)));
+  let edit = null;
+  if (statEdit) {
+    const a = h('input', { type: 'date', value: custom ? statPick.From : m.From, max: today(), 'aria-label': 'من' });
+    const b = h('input', { type: 'date', value: custom ? statPick.To : today(), max: today(), 'aria-label': 'إلى' });
+    const go_ = () => {
+      const f = a.value, t = b.value;
+      if (!f || !t || f > t) { toast('اختر تاريخ البداية ثم النهاية.'); return; }
+      if (t > today()) { toast('النهاية لا تكون بعد اليوم.'); return; }
+      if ((Date.parse(t) - Date.parse(f)) / 864e5 + 1 > 731) { toast('أطول فترة سنتان.'); return; }
+      pickStat({ From: f, To: t, Custom: true });
+    };
+    edit = h('div', { class: 'stat-edit' }, h('div', { class: 'two' }, field('من', a), field('إلى', b)),
+      h('div', { class: 'acts' }, h('button', { class: 'main', onclick: go_ }, 'اعرض'), h('button', { onclick: () => { statEdit = false; paint(); } }, 'إلغاء')));
+  }
+  return h('div', { class: 'card stats' }, title, pick, edit, rows, h('p', { class: 'soft small' }, 'من البرنامج نفسه، وتتحدث وحدها.'));
+}
 function home() {
   if (!setup) return [
     h('header', null, h('h1', null, 'نسخة المدير')),
+    typeof view !== 'undefined' && view.link ? statsCard() : null,
     viewCard(),
     h('div', { class: 'card' }, h('b', null, 'الخطوة الأولى: الربط بالبرنامج'),
       h('p', { class: 'soft' }, 'اطلب من صاحب البرنامج «ملف بيانات المدير» و«رمز الربط». احفظ الملف في «الملفات»، ثم افتحه من هنا واكتب الرمز مرة واحدة.'),
@@ -174,6 +227,7 @@ function home() {
     h('header', { class: 'home-head' }, h('div', null, h('div', { class: 'soft small' }, dayName(today())), h('h1', null, hour < 12 ? 'صباح الخير' : 'مساء الخير')),
       h('button', { class: 'icon', 'aria-label': 'الإعدادات', onclick: () => go(settings) }, '⚙')),
     h('button', { class: 'fresh ' + f.Level, onclick: () => live ? openView() : go(moreView) }, h('span', { class: 'dot', 'aria-hidden': 'true' }), f.Text),
+    statsCard(),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'المدة' }, SPANS.map(([k, t]) => h('button', { class: span === k ? 'on' : null, 'aria-pressed': String(span === k), onclick: () => { span = k; paint(); } }, t))),
     h('p', { class: 'say', 'aria-live': 'polite' }, say(b.Say)),
     b.Tasks.length ? [h('h2', null, 'يحتاج انتباهك'),
@@ -266,7 +320,7 @@ function countView(source) {
     const q = P.norm(countQuery);
     const list = items.filter(i => !q || P.norm(i.Name).includes(q));
     box.replaceChildren(...(list.length ? list.map(i => h('div', { class: 'row count' }, h('label', { for: 'c-' + i.Id }, i.Name, ' ', h('span', { class: 'soft' }, i.Unit)),
-      h('input', { id: 'c-' + i.Id, class: 'n', inputMode: 'decimal', autocomplete: 'off', placeholder: '—', value: qty.has(i.Id) ? M.fmt(qty.get(i.Id)).replace(/\.?0+$/, '') : '',
+      h('input', { id: 'c-' + i.Id, class: 'n', inputMode: 'decimal', autocomplete: 'off', placeholder: '—', value: qty.has(i.Id) ? M.plain(qty.get(i.Id)).replace(/\.?0+$/, '') : '',
         oninput: x => { const v = P.digits(x.target.value); if (/\d/.test(v)) qty.set(i.Id, M.money(P.num(v))); else qty.delete(i.Id); later(); } }))) : [h('p', { class: 'soft' }, 'لا يوجد صنف بهذا الاسم.')]));
   };
   const finish = async () => {
@@ -400,7 +454,7 @@ function edit(source) {
         e.Kind === 'purchases' && field('من اشترى؟', select(couriers('اختر…', [['none', 'دُفعت من غير عُهدة المندوب']]), buyer, v => { e.CourierId = v === '' ? undefined : v === 'none' ? null : v; hint(); })),
         (e.Kind === 'payment' || e.Kind === 'month') && field('المطعم', customers),
         field({ bank: 'الرصيد كما في البنك', purchases: 'إجمالي المشتريات مع النثريات', month: 'إجمالي حسابه في الشهر' }[e.Kind] || 'المبلغ',
-          h('input', { class: 'n', inputMode: e.Kind === 'bank' ? 'text' : 'decimal', value: e.Amount == null ? '' : M.fmt(e.Amount), autocomplete: 'off', oninput: x => { e.Amount = /\d/.test(P.digits(x.target.value)) ? M.money(M.amount(x.target.value)) : null; hint(); } })),
+          h('input', { class: 'n', inputMode: e.Kind === 'bank' ? 'text' : 'decimal', value: e.Amount == null ? '' : M.plain(e.Amount), autocomplete: 'off', oninput: x => { e.Amount = /\d/.test(P.digits(x.target.value)) ? M.money(M.amount(x.target.value)) : null; hint(); } })),
         e.Kind === 'transfer' && field('حُوّل من', select([['', 'اختر…'], ...M.SOURCES], e.From || '', v => { e.From = +v; hint(); })),
         e.Kind === 'payment' && field('أين وصل المبلغ؟', select([['', 'اختر…'], [2, 'البنك'], [1, 'الخزنة'], ...setup.Couriers.map(c => [c.Id, 'مع ' + c.Name])], e.Into === 3 ? e.CourierId : e.Into || '', v => { const c = setup.Couriers.find(x => x.Id === v); e.Into = c ? 3 : +v; e.CourierId = c ? c.Id : undefined; hint(); })),
         e.Kind === 'month' ? field('الشهر', h('input', { type: 'month', value: M.monthOf(e.Date), onchange: x => { e.Date = x.target.value; hint(); } }))

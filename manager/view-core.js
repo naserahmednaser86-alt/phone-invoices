@@ -81,7 +81,7 @@
    * ops: عمليات «تسجيل تحصيل» و«تسجيل مصروف» التي لم تصل حالتها (3 على الأكثر). إن كبر الملف عن حد الخادم
    * تُؤجَّل آخر العمليات ثم المستندات للطلب التالي. sent: أرقام العمليات التي حملها الطلب.
    */
-  async function requestFile(device, key, kind, now, docs, ops) {
+  async function requestFile(device, key, kind, now, docs, ops, stats) {
     const at = now || new Date();
     let d = (docs || []).slice(0, 3).map(w => ({ Doc: w.Doc, Id: w.Id || null, Ver: w.Ver || null }));
     let o = (ops || []).slice(0, MAX_OPS).map(wireOp);
@@ -89,6 +89,7 @@
       const body = { Kind: kind, At: at.toISOString() };
       if (d.length) body.Docs = d;
       if (o.length) body.Ops = o;
+      if (stats && stats.From && stats.To) { body.StatsFrom = stats.From; body.StatsTo = stats.To; }
       // ملف طلب واحد لكل هاتف يُستبدل: لا تتراكم الملفات في الخادم
       const bytes = await P.sealFile(REQUEST, device, key, body);
       if (b64(bytes).length <= MAX_REQUEST || (!o.length && !d.length)) return { name: `req.${hex(device)}`, bytes, sent: o.map(x => x.Id) };
@@ -206,10 +207,18 @@
     const j = await call(link, 'put', { name, b64: b64(bytes) }, send);
     return { deskSeen: j.deskSeen || null, now: j.now || null };
   }
-  async function get(link, name, send) {
-    const j = await call(link, 'get', { name }, send);
-    return { bytes: j.b64 ? unb64(j.b64) : null, deskSeen: j.deskSeen || null, now: j.now || null };
+  /** since: وقت آخر نسخة عند الهاتف. الخادم 3 يرد same بلا محتوى إن لم يتغير الملف، والأقدم يتجاهلها ويعيد الملف. */
+  async function get(link, name, send, since) {
+    const j = await call(link, 'get', since ? { name, since } : { name }, send);
+    return { bytes: j.b64 ? unb64(j.b64) : null, same: !!j.same, modified: j.modified || null, deskSeen: j.deskSeen || null, now: j.now || null };
   }
+
+  // ---------------------------------------------------------------- إحصائية الشاشة الأولى (أرقام البرنامج كما هي)
+  /** أشهر الإحصائية، الأحدث أولاً: فترة تبدأ أول الشهر وتنتهي آخره (أو اليوم للشهر الحالي). */
+  const statMonths = s => (s && s.Stats || []).filter(x => x.From.slice(8) === '01' && x.From.slice(0, 7) === x.To.slice(0, 7))
+    .filter((x, i, a) => a.findIndex(y => y.From === x.From) === i).sort((a, b) => b.From.localeCompare(a.From));
+  /** أرقام فترة بعينها إن حسبها البرنامج. */
+  const statOf = (s, from, to) => (s && s.Stats || []).find(x => x.From === from && x.To === to) || null;
 
   // ---------------------------------------------------------------- العرض
   const money = n => { const v = Math.round((Math.abs(n || 0) + Number.EPSILON) * 1000) / 1000; return n < 0 ? -v || 0 : v; };
@@ -323,7 +332,7 @@
     norm, SECTIONS, sectionsOf, reportsIn, statements, findRows, numericColumn, pdf, fileName,
     SNAPSHOT, BIND, ACK, REQUEST, hex, b64, unb64, decodeCode, inviteKey, newPhoneKey, deviceKey, bindName, ackName, snapName, bindFile, openAck, openSnap, requestFile, openAs, verOf, wantOf, docKey,
     MAX_REQUEST, MAX_OPS, NOTE_MAX, REF_MAX, COLLECT, EXPENSE, OP_WAIT, OP_DONE, OP_REFUSED, OP_WARNING, canCollect, canSpend, newId, wireOp, openInvoices, opProblem, takeOps, opsToSend, keepOnWipe,
-    call, put, get, money, sum, METHODS, PAID_FROM, STATES, stateText, methodText, fromText, left, findInvoices, findPurchases, findCosts, findPayments, totals, byDay, itemName
+    call, put, get, statMonths, statOf, money, sum, METHODS, PAID_FROM, STATES, stateText, methodText, fromText, left, findInvoices, findPurchases, findCosts, findPayments, totals, byDay, itemName
   };
   root.ViewCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

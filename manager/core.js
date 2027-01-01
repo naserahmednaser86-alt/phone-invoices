@@ -4,7 +4,10 @@
   'use strict';
   const P = root.PhoneCore || require('../core.js');
   const money = n => { const v = Math.round((Math.abs(n || 0) + Number.EPSILON) * 1000) / 1000; return n < 0 ? -v || 0 : v; };
-  const fmt = n => money(n).toFixed(3);
+  // كما يكتبها البرنامج (Money.Format: #,##0.000). للعرض فقط؛ حقول الإدخال تأخذ plain بلا فاصل (الفاصلة تُقرأ فاصلة عشرية).
+  const group = s => s.replace(/^(-?)(\d+)/, (x, sg, d) => sg + d.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+  const plain = n => money(n).toFixed(3);
+  const fmt = n => group(plain(n));
   const sum = (list, f) => money(list.reduce((a, x) => a + f(x), 0));
   const KINDS = { transfer: 'تحويل للمندوب', payment: 'دفعة من مطعم', bank: 'رصيد البنك', purchases: 'مشتريات اليوم', month: 'إجمالي مطعم عن شهر', count: 'جرد المخزن' };
   const SOURCES = [[1, 'الخزنة'], [2, 'البنك'], [3, 'مال صاحب الشركة']];
@@ -234,7 +237,7 @@
     return { Say: say, Tasks: tasks, Calm: !k };
   }
 
-  const api = { KINDS, SOURCES, money, fmt, amount, monthOf, isReading, counted, cleanCode, keyOf, setupId, openSetup, sealReport, exportEntry, problems, arrived, waiting, settle, unrecorded, lateAfter, summary, text, count, freshness, brief };
+  const api = { KINDS, SOURCES, money, fmt, plain, amount, monthOf, isReading, counted, cleanCode, keyOf, setupId, openSetup, sealReport, exportEntry, problems, arrived, waiting, settle, unrecorded, lateAfter, summary, text, count, freshness, brief };
   root.ManagerCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

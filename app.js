@@ -3,7 +3,7 @@
 'use strict';
 const C = PhoneCore, $ = s => document.querySelector(s), app = $('#app');
 const OCR_CACHE = 'vegflow-phone-ocr-7.0.0';
-const VERSION = 7; // مع رقم APP في sw.js
+const VERSION = 8; // مع رقم APP في sw.js
 let fresh = false, atHome = false;
 const OCR_FILES = ['ocr/tesseract.min.js', 'ocr/worker.min.js', 'ocr/tesseract-core-simd-lstm.wasm.js', 'ocr/ara.traineddata.gz', 'ocr/eng.traineddata.gz'];
 let setup = null, docs = [], doc = null, rawText = '', saveTimer = 0;
@@ -176,10 +176,10 @@ function lineView(l, i) {
   const items = lists().Items;
   const num = (label, v) => h('input', { class: 'n', inputMode: 'decimal', value: v, 'aria-label': label });
   const rate = v => v ? String(+(+v).toFixed(6)) : '';
-  const qty = num('الكمية', l.Quantity || ''), price = num('السعر', rate(l.Price)), total = num('الإجمالي', l.Total ? C.fmt(l.Total) : '');
+  const qty = num('الكمية', l.Quantity || ''), price = num('السعر', rate(l.Price)), total = num('الإجمالي', l.Total ? C.plain(l.Total) : '');
   const done = () => { touch(); refreshTotals(); };
-  qty.oninput = () => { l.Quantity = C.num(qty.value); if (l.Price) { l.Total = C.money(l.Quantity * l.Price); total.value = C.fmt(l.Total); } done(); };
-  price.oninput = () => { l.Price = C.num(price.value); l.Total = C.money(l.Quantity * l.Price); total.value = l.Total ? C.fmt(l.Total) : ''; done(); };
+  qty.oninput = () => { l.Quantity = C.num(qty.value); if (l.Price) { l.Total = C.money(l.Quantity * l.Price); total.value = C.plain(l.Total); } done(); };
+  price.oninput = () => { l.Price = C.num(price.value); l.Total = C.money(l.Quantity * l.Price); total.value = l.Total ? C.plain(l.Total) : ''; done(); };
   total.oninput = () => { l.Total = C.num(total.value); if (l.Quantity > 0) { l.Price = Math.round(l.Total / l.Quantity * 1e6) / 1e6; price.value = rate(l.Price); } done(); };
   const unit = h('select', { 'aria-label': 'الوحدة', disabled: !!l.ItemId, onchange: e => { l.Unit = e.target.value; done(); } },
     [...new Set([...C.UNITS, l.Unit])].map(u => h('option', { value: u, selected: u === l.Unit }, u)));
@@ -190,7 +190,7 @@ function lineView(l, i) {
     l.Options = [];
     if (x) {
       l.Unit = x.Unit;
-      if (!l.Price && priceOf(x)) { l.Price = priceOf(x); l.Total = C.money(l.Quantity * l.Price); price.value = rate(l.Price); total.value = l.Total ? C.fmt(l.Total) : ''; }
+      if (!l.Price && priceOf(x)) { l.Price = priceOf(x); l.Total = C.money(l.Quantity * l.Price); price.value = rate(l.Price); total.value = l.Total ? C.plain(l.Total) : ''; }
     }
     if (![...unit.options].some(o => o.value === l.Unit)) unit.append(h('option', { value: l.Unit }, l.Unit));
     unit.value = l.Unit;
@@ -351,10 +351,10 @@ function render() {
       (doc.Expenses || []).map(expenseView),
       h('button', { class: 'full gap', onclick: () => { addExpense({ Category: 13, Amount: 0, Description: '' }); render(); } }, 'إضافة مصروف')),
     h('div', { class: 'card' }, h('div', { id: 'totals' }),
-      field('الإجمالي المكتوب في الورقة (للمطابقة)', h('input', { class: 'n', inputMode: 'decimal', value: doc.WrittenTotal ? C.fmt(doc.WrittenTotal) : '', oninput: bind('WrittenTotal', C.num) })),
+      field('الإجمالي المكتوب في الورقة (للمطابقة)', h('input', { class: 'n', inputMode: 'decimal', value: doc.WrittenTotal ? C.plain(doc.WrittenTotal) : '', oninput: bind('WrittenTotal', C.num) })),
       sale && field('تم الدفع؟', h('select', { onchange: e => { if (!doc.Pay) doc.PaidInto = 0; doc.Pay = e.target.value; touch(); render(); } },
         [['', 'لم يُدفع'], ['full', 'دُفع كاملاً'], ['part', 'دُفع جزء منه']].map(([v, t]) => h('option', { value: v, selected: v === (doc.Pay || '') }, t)))),
-      sale && doc.Pay === 'part' && field('المبلغ المدفوع', h('input', { class: 'n', inputMode: 'decimal', value: doc.PaidPart ? C.fmt(doc.PaidPart) : '', oninput: bind('PaidPart', C.num) })),
+      sale && doc.Pay === 'part' && field('المبلغ المدفوع', h('input', { class: 'n', inputMode: 'decimal', value: doc.PaidPart ? C.plain(doc.PaidPart) : '', oninput: bind('PaidPart', C.num) })),
       sale && !!doc.Pay && holderField(L.Couriers),
       field('ملاحظة', h('input', { value: doc.Notes, oninput: bind('Notes') }))),
     h('div', { class: 'bar' }, h('div', null, h('button', { class: 'main', onclick: () => history.back() }, 'تم'))));

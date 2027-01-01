@@ -4,7 +4,9 @@
 // يستعمل أدوات app.js (h وgo وtoast وN وrow وfield وwhen وselect) ونصوص view-text.js (T).
 'use strict';
 const VC = ViewCore;
-const VIEW_EVERY = 3 * 60 * 1000;
+// طلب المالك 2027-01-01: الهاتف يتحدث كل 5 ثوانٍ. الطلب صغير: الخادم 3 يرد «لم يتغير» بلا محتوى.
+// خادم أقدم يعيد اللقطة كاملة في كل طلب، فيُسأل كل 30 ثانية حتى يُحدَّث كوده في جوجل.
+const VIEW_EVERY = 5 * 1000, OLD_SERVER_EVERY = 6;
 let view = { link: null, pending: null, snap: null, deskSeen: null, skew: 0, checkedAt: 0, busy: false, tab: '', q: '', range: 'month', error: '' };
 
 // ------------------------------------------------------------------ التخزين (منفصل عن بيانات نسخة المدير)
@@ -29,10 +31,10 @@ async function wipe(why) {
   // ما سجّله المدير ولم يحسمه البرنامج لا يُمسح مع الربط أبداً (فحص الخبراء 2027-01-01: كان يضيع تحصيل ومصروف بلا تنبيه).
   // يبقى على الهاتف، ويُرسل وحده بعد الربط من جديد. البرنامج لا يسجّل العملية الواحدة مرتين (رقمها ثابت).
   const keep = unfinished();
-  await vdel('link'); await vdel('pending'); await vdel('snap'); await vdel('docs'); await vdel('wants');
+  await vdel('link'); await vdel('pending'); await vdel('snap'); await vdel('snapMod'); await vdel('docs'); await vdel('wants');
   docs = []; wants = []; ops = keep;
   if (keep.length) await saveOps(); else await vdel('ops');
-  view = Object.assign(view, { link: null, pending: null, snap: null, deskSeen: null });
+  view = Object.assign(view, { link: null, pending: null, snap: null, deskSeen: null, snapMod: null, oldServer: false });
   if (why) toast(keep.length ? why + ' ' + T('بقيت على الهاتف {0} عملية لم تصل البرنامج، وتُرسل وحدها بعد الربط من جديد.', keep.length) : why, 10000);
 }
 
@@ -121,13 +123,20 @@ async function loadSnap(bytes) {
 async function pull(quiet) {
   if (!view.link || view.busy) return;
   view.busy = true;
+  let changed = false;
   try {
-    const r = await VC.get(view.link, VC.snapName(bytesOf(view.link.device)));
+    const r = await VC.get(view.link, VC.snapName(bytesOf(view.link.device)), undefined, view.snapMod || undefined);
     view.deskSeen = r.deskSeen;
     if (r.now) view.skew = Date.parse(r.now) - Date.now();
     view.checkedAt = Date.now();
     view.error = '';
-    if (r.bytes) await loadSnap(r.bytes);
+    if (r.same) view.oldServer = false;
+    else if (r.bytes && r.modified && r.modified === view.snapMod) view.oldServer = true; // خادم قديم أعاد ما عندنا
+    else if (r.bytes) {
+      await loadSnap(r.bytes);
+      changed = true;
+      if (r.modified) { view.snapMod = r.modified; await vput('snapMod', r.modified); }
+    }
   } catch (e) {
     // الخادم لم يعد يقبل هذا الهاتف (خادم جديد في البرنامج): لا تبقى عنده بيانات
     if (e.code === 'unauthorized') { await wipe(T('لم يعد هذا الهاتف مربوطاً ببرنامج الشركة، ومُسحت البيانات منه. اطلب رمز ربط جديداً.')); }
@@ -135,7 +144,8 @@ async function pull(quiet) {
   }
   finally {
     view.busy = false;
-    if (onView() || onDoc()) later();
+    // الشاشة الأولى تُرسم من جديد حين تصل أرقام جديدة (لا تحت يد من يكتب)
+    if (onView() || onDoc() || (changed && atHome)) later();
     // عملية لم يصل طلبها (انقطع الاتصال): تُرسل من جديد
     if (view.link && !refreshing && unsent()) setTimeout(refreshNow, 1000);
   }
@@ -153,7 +163,7 @@ async function refreshNow() {
   if (onView()) paint();
   const had = view.snap && view.snap.CreatedAt;
   try {
-    const req = await VC.requestFile(bytesOf(view.link.device), bytesOf(view.link.key), 'refresh', undefined, wants, VC.opsToSend(ops));
+    const req = await VC.requestFile(bytesOf(view.link.device), bytesOf(view.link.key), 'refresh', undefined, wants, VC.opsToSend(ops), statAsk());
     const sent = await VC.put(view.link, req.name, req.bytes), asked = Date.parse(sent.now || '') || serverNow();
     if (req.sent.length) { for (const o of ops) if (req.sent.includes(o.Op.Id)) o.Sent = true; await saveOps(); }
     let seenAt = -1;
@@ -463,8 +473,8 @@ function collectScreen() {
     const bad = VC.opProblem(s, op, today0());
     if (bad) { toast(T(bad), 5000); return; }
     const bal = c.Balance || 0;
-    if (!op.InvoiceId && op.Amount > bal + 0.0005 && !confirm(T('المبلغ أكبر من رصيد المطعم ({0}). تبقى الزيادة رصيداً له. متابعة؟', bal.toFixed(3)))) return;
-    if (!confirm(T('تسجيل تحصيل {0} من {1}؟', op.Amount.toFixed(3), named(c.Name, c.NameEn)))) return;
+    if (!op.InvoiceId && op.Amount > bal + 0.0005 && !confirm(T('المبلغ أكبر من رصيد المطعم ({0}). تبقى الزيادة رصيداً له. متابعة؟', M.fmt(bal)))) return;
+    if (!confirm(T('تسجيل تحصيل {0} من {1}؟', M.fmt(op.Amount), named(c.Name, c.NameEn)))) return;
     collectScreen.f = null;
     await addOp(op, c.Name, c.NameEn);
   };
@@ -475,7 +485,7 @@ function collectScreen() {
     field(T('طريقة الدفع'), select(s.Lists.Methods.map(m => [m.Value, T(m.Text)]), f.Method, v => { f.Method = +v; paint(); })),
     f.Method === 0 && courierIn(f, s, 'المندوب الذي استلم الكاش'),
     c && (s.Show.Invoices
-      ? field(T('الفاتورة'), select([['', T('على الحساب (بلا فاتورة)')], ...open.map(i => [i.Id, `${i.Number} — ${T('المتبقي')} ${VC.left(i).toFixed(3)}`])], f.InvoiceId, v => { f.InvoiceId = v; }))
+      ? field(T('الفاتورة'), select([['', T('على الحساب (بلا فاتورة)')], ...open.map(i => [i.Id, `${i.Number} — ${T('المتبقي')} ${M.fmt(VC.left(i))}`])], f.InvoiceId, v => { f.InvoiceId = v; }))
       : h('p', { class: 'soft' }, T('يُسجَّل على حساب المطعم.'))),
     field(T('المرجع (اختياري)'), textIn(f, 'Reference', VC.REF_MAX)),
     field(T('ملاحظة (اختياري)'), textIn(f, 'Notes', VC.NOTE_MAX)),
@@ -493,7 +503,7 @@ function expenseScreen() {
     const bad = VC.opProblem(s, op, today0());
     if (bad) { toast(T(bad), 5000); return; }
     const cat = s.Lists.Categories.find(x => x.Value === op.Category);
-    if (!confirm(T('تسجيل مصروف {0}: {1}؟', op.Amount.toFixed(3), T(cat.Text)))) return;
+    if (!confirm(T('تسجيل مصروف {0}: {1}؟', M.fmt(op.Amount), T(cat.Text)))) return;
     expenseScreen.f = null;
     await addOp(op, cat.Text);
   };
@@ -736,7 +746,7 @@ function viewSettings() {
   return [vhead(T('إعدادات شاشة العرض')),
     langCard(),
     h('div', { class: 'card' }, vrow('اسم الهاتف', view.link.name || 'هاتف المدير'), h('div', { class: 'row soft' }, h('span', null, T('رُبط في')), N(when(view.link.at))),
-      h('p', { class: 'soft' }, T('التحديث يصل وحده كل 3 دقائق والتطبيق مفتوح، أو بزر «تحديث».'))),
+      h('p', { class: 'soft' }, T('التحديث يصل وحده خلال ثوانٍ والتطبيق مفتوح، أو بزر «تحديث».'))),
     h('button', { class: 'bad full', onclick: async () => {
       const left = unfinished().length;
       if (!confirm(T('مسح شاشة العرض من هذا الهاتف؟ تحتاج بعدها رمز ربط جديداً. البرنامج لا يتأثر.') + (left ? ' ' + T('{0} عملية لم تصل البرنامج بعد تبقى على الهاتف حتى الربط من جديد.', left) : ''))) return;
@@ -754,11 +764,14 @@ linkScreen.vf = viewSettings.vf = true;
     docs = await vget('docs') || [];
     wants = await vget('wants') || [];
     ops = await vget('ops') || [];
+    view.snapMod = await vget('snapMod') || null;
+    statPick = await vget('statPick') || null;
     const raw = await vget('snap');
     if (view.link && raw) { try { await loadSnap(bytesOf(raw)); } catch (e) { /* يُجلب من جديد */ } }
   } catch (e) { /* ذاكرة التطبيق غير متاحة: تظهر الرسالة من app.js */ }
   if (view.pending) waitAck();
-  setInterval(() => { if (!document.hidden && view.link) pull(true); }, VIEW_EVERY);
+  let ticks = 0;
+  setInterval(() => { if (document.hidden || !view.link) return; if (view.oldServer && ++ticks % OLD_SERVER_EVERY) return; pull(true); }, VIEW_EVERY);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && view.link && Date.now() - view.checkedAt > 60000) pull(true); });
   if (atHome) paint();
 })();

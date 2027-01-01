@@ -1,7 +1,7 @@
 // واجهة «عهدة المندوب». كل شيء على الهاتف في IndexedDB، والخروج الوحيد هو ما يشاركه المندوب بنفسه.
 'use strict';
 const P = PhoneCore, C = CourierCore, $ = s => document.querySelector(s), app = $('#app');
-const VERSION = 3; // مع رقم APP في sw.js
+const VERSION = 4; // مع رقم APP في sw.js
 let entries = [], name = '', backedUp = '', fresh = false, atHome = false;
 
 // ------------------------------------------------------------------ التخزين
@@ -43,7 +43,7 @@ const N = (v, cls) => h('span', { class: 'num' + (cls ? ' ' + cls : '') }, typeo
 const row = (label, v, cls) => h('div', { class: 'row' + (cls ? ' ' + cls : '') }, h('span', null, label), N(v));
 const field = (label, input) => h('div', null, h('label', null, label), input);
 const seg = (options, now, onpick) => h('div', { class: 'seg' }, options.map(([v, t]) => h('button', { class: v === now ? 'on' : '', 'aria-pressed': String(v === now), onclick: () => onpick(v) }, t)));
-const amountBox = (value, onset, label) => h('input', { class: 'n', inputMode: 'decimal', autocomplete: 'off', 'aria-label': label, value: value ? C.fmt(value) : '', oninput: x => onset(C.money(P.num(x.target.value))) });
+const amountBox = (value, onset, label) => h('input', { class: 'n', inputMode: 'decimal', autocomplete: 'off', 'aria-label': label, value: value ? C.plain(value) : '', oninput: x => onset(C.money(P.num(x.target.value))) });
 
 // ------------------------------------------------------------------ التنقل: زر الرجوع في الهاتف يعود شاشة واحدة
 const stack = [];
@@ -152,7 +152,7 @@ function edit(source) {
       h('div', { class: 'nums gap' },
         h('input', { class: 'n', inputMode: 'decimal', placeholder: 'العدد', 'aria-label': 'العدد', value: l.Qty || '', oninput: x => { l.Qty = C.money(P.num(x.target.value)); sumLines(); } }),
         h('select', { 'aria-label': 'الوحدة', onchange: x => { l.Unit = x.target.value; } }, P.UNITS.map(u => h('option', { value: u, selected: u === l.Unit }, u))),
-        h('input', { class: 'n', inputMode: 'decimal', placeholder: 'السعر', 'aria-label': 'السعر', value: l.Price ? C.fmt(l.Price) : '', oninput: x => { l.Price = C.money(P.num(x.target.value)); sumLines(); } })));
+        h('input', { class: 'n', inputMode: 'decimal', placeholder: 'السعر', 'aria-label': 'السعر', value: l.Price ? C.plain(l.Price) : '', oninput: x => { l.Price = C.money(P.num(x.target.value)); sumLines(); } })));
     const terms = v => { e.Terms = v; paint(); };
     const owed = e.Kind === 'pay' ? C.debts(others).filter(d => d.Left > 0) : [];
     if (byLines()) total.replaceChildren(row('الإجمالي', e.Amount, 'total'));

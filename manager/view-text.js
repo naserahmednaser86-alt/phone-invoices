@@ -57,7 +57,7 @@
     'اطلب من صاحب البرنامج «رمز ربط شاشة المدير»، وهو صالح مرة واحدة ولمدة يوم. انسخه من الرسالة والصقه هنا.': 'Ask the program owner for the “manager view link code”. It works once, for one day. Copy it from the message and paste it here.',
     'لصق': 'Paste', 'اسم هذا الهاتف (يراه صاحب البرنامج)': 'Name of this phone (the owner sees it)', 'ربط': 'Link',
     'لا يحتاج الهاتف حساب جوجل. البيانات تصل مشفّرة ولا يفتحها غير هذا الهاتف، وهي للعرض فقط.': 'No Google account is needed. Data arrives encrypted, only this phone can open it, and it is view only.',
-    'اللغة': 'Language', 'إعدادات شاشة العرض': 'Live view settings', 'اسم الهاتف': 'Phone name', 'رُبط في': 'Linked on', 'التحديث يصل وحده كل 3 دقائق والتطبيق مفتوح، أو بزر «تحديث».': 'Updates arrive every 3 minutes while the app is open, or with “Refresh”.',
+    'اللغة': 'Language', 'إعدادات شاشة العرض': 'Live view settings', 'اسم الهاتف': 'Phone name', 'رُبط في': 'Linked on', 'التحديث يصل وحده خلال ثوانٍ والتطبيق مفتوح، أو بزر «تحديث».': 'Updates arrive within seconds while the app is open, or with “Refresh”.',
     'مسح شاشة العرض من هذا الهاتف؟ تحتاج بعدها رمز ربط جديداً. البرنامج لا يتأثر.': 'Remove the live view from this phone? You will need a new link code. The program is not affected.',
     'مُسحت شاشة العرض من هذا الهاتف.': 'The live view was removed from this phone.',
     'بقيت على الهاتف {0} عملية لم تصل البرنامج، وتُرسل وحدها بعد الربط من جديد.': '{0} entries that have not reached the program stay on this phone and are sent once it is linked again.',

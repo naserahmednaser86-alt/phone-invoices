@@ -31,7 +31,10 @@
     return isFinite(n) ? n : 0;
   }
   const money = n => Math.round((n + Number.EPSILON) * 1000) / 1000;
-  const fmt = n => money(n || 0).toFixed(3);
+  // كما يكتبها البرنامج (Money.Format: #,##0.000). للعرض فقط؛ حقول الإدخال تأخذ plain بلا فاصل (الفاصلة تُقرأ فاصلة عشرية).
+  const group = s => s.replace(/^(-?)(\d+)/, (x, sg, d) => sg + d.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+  const plain = n => money(n || 0).toFixed(3);
+  const fmt = n => group(plain(n));
   const qtyText = n => String(money(n || 0));
 
   function distance(a, b) {
@@ -337,7 +340,7 @@
   /** 2: فيه نقد مع مستلم. 3: فيه شراء من عُهدة أو مصاريف. البرنامج الأقدم يرفضه بدل أن يسجّله خطأ. */
   const report = (at, docs) => ({ Format: docs.some(d => d.PaidFrom === 0 || (d.Expenses || []).length) ? 3 : docs.some(d => d.PaidInto === 3) ? 2 : 1, CreatedAt: at, Docs: docs });
 
-  const api = { digits, norm, num, money, fmt, qtyText, distance, matchItem, matchParty, triple, parseLine, parseDate, parseText, sum, paid, held, custody, expenses, grand, expenseKind, parseExpense, EXPENSES, blank, problems, mismatch, twin,
+  const api = { digits, norm, num, money, fmt, plain, qtyText, distance, matchItem, matchParty, triple, parseLine, parseDate, parseText, sum, paid, held, custody, expenses, grand, expenseKind, parseExpense, EXPENSES, blank, problems, mismatch, twin,
     head, openFile: open, sealFile: seal, setupId, keyOf, cleanCode, fromB64, openSetup, sealReport, openReport, exportDoc, report, UNITS: ['كيلو', 'حبة', 'ربطة', 'كرتون', 'كيس', 'صندوق'] };
   root.PhoneCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
