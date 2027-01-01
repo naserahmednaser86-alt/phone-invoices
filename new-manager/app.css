@@ -49,3 +49,8 @@ h2.day { font-size: 15px; display: flex; justify-content: space-between; margin:
 .tabbar .ic { font-size: 21px; line-height: 1.1; }
 .tabbar .on { color: var(--green); font-weight: 600; }
 @media print { .tabbar, header .icon, .seg, .month, .actions { display: none; } .app { padding: 0; } }
+/* الربط برمز */
+.center textarea.code { width: 100%; max-width: 420px; margin-top: 14px; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: inherit; font: 14px/1.4 ui-monospace, Menlo, monospace; resize: none; }
+.center button.btn { border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+.center button.btn:disabled { opacity: .6; }
+.center .bad { color: var(--bad); margin-top: 8px; }

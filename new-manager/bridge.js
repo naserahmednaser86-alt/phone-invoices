@@ -1,6 +1,7 @@
 // تطبيق المدير الجديد: الربط والخادم والتشفير في JavaScript (مكتبات تطبيق المدير نفسها ../core.js و../manager/view-core.js)،
 // والحساب كله في كود البرنامج (C#) على «نسخة الهاتف». لا شيء هنا يكتب في حسابات البرنامج.
-// الربط هو ربط «شاشة المدير» المحفوظ على الهاتف نفسه (الموقع نفسه): لا رمز ربط جديد.
+// الربط بطريقة «شاشة المدير» نفسها (رمز الربط من البرنامج). في الآيفون كل تطبيق على الشاشة الرئيسية له ذاكرته وحده،
+// فلا يرى هذا التطبيق ربط «نسخة المدير»: يُربط هنا برمز، ويصير في «شاشة المدير» هاتفاً مستقلاً.
 'use strict';
 (function () {
   const P = window.PhoneCore, VC = window.ViewCore;
@@ -15,7 +16,32 @@
     const t = (await open(name, 'kv')).transaction('kv', mode), q = f(t.objectStore('kv'));
     return new Promise((ok, no) => { t.oncomplete = () => ok(q && q.result); t.onerror = t.onabort = () => no(t.error); });
   }
-  const linkOf = () => kv('vegflow-manager-view', 'readonly', o => o.get('link'));
+  const VIEW = 'vegflow-manager-view';
+  const linkOf = () => kv(VIEW, 'readonly', o => o.get('link'));
+  const pendingOf = () => kv(VIEW, 'readonly', o => o.get('pending'));
+  const bytesOf = a => Uint8Array.from(a);
+  function sendBind(p) {
+    const c = VC.decodeCode(p.code);
+    return VC.bindFile(c, bytesOf(p.device), bytesOf(p.pub), p.name).then(b => VC.put({ url: c.url, token: c.token }, b.name, b.bytes));
+  }
+  let bindSent = 0;
+  /** ينتظر رد البرنامج على طلب الربط: «linking» لم يصل بعد، «linked» تم، وإلا نص الرفض. */
+  async function finishLink(p) {
+    const c = VC.decodeCode(p.code), device = bytesOf(p.device);
+    let r = null;
+    try { r = await VC.get({ url: c.url, token: c.token }, VC.ackName(c.invite, device)); } catch (e) { r = null; }
+    const ack = r && r.bytes && await VC.openAck(c, device, r.bytes, bytesOf(p.pub));
+    if (!ack) {
+      // لا رد بعد دقيقة: يُرسل الطلب نفسه مرة أخرى (البرنامج يجيب الهاتف نفسه بالرد نفسه)
+      if (Date.now() - bindSent > 60 * 1000) { bindSent = Date.now(); await sendBind(p).catch(() => {}); }
+      return 'linking';
+    }
+    if (!ack.Ok) { await kv(VIEW, 'readwrite', o => o.delete('pending')); return ack.Message || 'رُفض الربط. اطلب رمزاً جديداً.'; }
+    const key = await VC.deviceKey(p.jwk, VC.unb64(ack.Public), c.invite, device);
+    const link = { url: c.url, token: c.token, device: Array.from(device), key: Array.from(key), company: ack.Company || c.company, name: p.name, at: new Date().toISOString() };
+    await kv(VIEW, 'readwrite', o => { o.put(link, 'link'); o.delete('pending'); });
+    return 'linked';
+  }
   const mine = (mode, f) => kv('vegflow-new-manager', mode, f);
   const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
   async function pipe(bytes, stream) {
@@ -44,10 +70,25 @@
   window.vf = {
     today() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); },
     async state() {
-      const link = await linkOf().catch(() => null);
+      const link = await linkOf().catch(() => null), pending = await pendingOf().catch(() => null);
       const at = await mine('readonly', o => o.get('at')).catch(() => null);
-      return { linked: !!(link && link.device && link.key), name: link ? link.name || '' : '', company: link ? link.company || '' : '', at: at || '' };
+      return { linked: !!(link && link.device && link.key), linking: !!pending, name: link ? link.name || '' : '', company: link ? link.company || '' : '', at: at || '' };
     },
+    /** الربط برمز «شاشة المدير» الذي يرسله صاحب البرنامج: «linking» أُرسل الطلب، وإلا نص الخطأ. */
+    async link(text) {
+      let c;
+      try { c = VC.decodeCode(text); } catch (e) { return e.message; }
+      if (Date.now() > c.expires) return 'انتهت صلاحية رمز الربط (24 ساعة). اطلب رمزاً جديداً.';
+      const device = crypto.getRandomValues(new Uint8Array(16)), me = await VC.newPhoneKey();
+      // يُحفظ الطلب أولاً ثم يُرسل: لا يُستهلك الرمز في البرنامج وليس عند الهاتف مفتاحه
+      const p = { code: String(text).match(/VFV1\.[A-Za-z0-9_-]+/)[0], device: Array.from(device), jwk: me.jwk, pub: Array.from(me.pub), name: 'هاتف المدير (التطبيق الجديد)', at: Date.now() };
+      try { await kv(VIEW, 'readwrite', o => o.put(p, 'pending')); } catch (e) { return 'تعذر الحفظ في ذاكرة التطبيق. افتح التطبيق من الشاشة الرئيسية وحاول مرة أخرى.'; }
+      try { bindSent = Date.now(); await sendBind(p); }
+      catch (e) { if (!e || e.code !== 'network') { await kv(VIEW, 'readwrite', o => o.delete('pending')); return e && e.message ? e.message : 'خطأ'; } }
+      return 'linking';
+    },
+    /** يلغي طلب ربط لم يتم. */
+    async cancelLink() { await kv(VIEW, 'readwrite', o => o.delete('pending')).catch(() => {}); },
     /** آخر نسخة محفوظة على الهاتف (تفتح بلا إنترنت). */
     async saved() {
       const link = await linkOf().catch(() => null), sealed = await mine('readonly', o => o.get('copy')).catch(() => null);
@@ -59,8 +100,14 @@
      * «unlinked» لا ربط على هذا الهاتف، «bad» نسخة لا تُفتح، وإلا نص الخطأ.
      */
     async pull() {
-      const link = await linkOf().catch(() => null);
-      if (!link || !link.device) return 'unlinked';
+      let link = await linkOf().catch(() => null);
+      if (!link || !link.device) {
+        const p = await pendingOf().catch(() => null);
+        if (!p) return 'unlinked';
+        const r = await finishLink(p).catch(e => e && e.message ? e.message : 'خطأ');
+        if (r !== 'linked') return r === 'linking' ? 'linking' : 'link:' + r;
+        link = await linkOf();
+      }
       const mod = await mine('readonly', o => o.get('mod')).catch(() => null);
       try {
         if (!mod || Date.now() - asked > 10 * 60 * 1000) await ask(link);
