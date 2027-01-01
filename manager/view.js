@@ -106,12 +106,10 @@ const RANGES = [['today', 'اليوم'], ['yesterday', 'أمس'], ['week', 'آخ
 
 // ------------------------------------------------------------------ الشاشات الجديدة (كود البرنامج نفسه)
 // إذا سمح صاحب البرنامج لهذا الهاتف بـ«نسخة كاملة للتطبيق الجديد» يفتح التطبيق نفسه الشاشات الجديدة (مجلد new)،
-// بالربط نفسه وذاكرة التطبيق نفسها: لا رمز ولا تطبيق ثانٍ. زر «الشاشات السابقة» هناك يعود إلى هنا حتى يُغلق التطبيق.
-if (/[?&]old=1/.test(location.search)) { try { sessionStorage.setItem('vf-old', '1'); } catch (e) { /* لا شيء */ } history.replaceState(null, '', location.pathname); }
+// بالربط نفسه وذاكرة التطبيق نفسها: لا رمز ولا تطبيق ثانٍ، ولا رجوع إلى الشاشات السابقة (طلب المالك 2027-01-02).
 function goNew(s) {
-  let old = false;
-  try { old = sessionStorage.getItem('vf-old') === '1'; } catch (e) { /* لا شيء */ }
-  if (!old && s && s.Show && s.Show.PhoneCopy === true) location.replace('new/');
+  try { sessionStorage.removeItem('vf-old'); } catch (e) { /* لا شيء */ }
+  if (s && s.Show && s.Show.PhoneCopy === true) location.replace('new/');
 }
 
 // ------------------------------------------------------------------ الجلب
