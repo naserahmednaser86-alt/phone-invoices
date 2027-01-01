@@ -104,6 +104,16 @@ function rangeOf(r, base) {
 // البرنامج مغلق منذ أيام: أسماء المدد تصير تواريخ يوم البيانات (rangeOf)
 const RANGES = [['today', 'اليوم'], ['yesterday', 'أمس'], ['week', 'آخر 7 أيام'], ['month', 'هذا الشهر'], ['all', 'كل ما وصل']];
 
+// ------------------------------------------------------------------ الشاشات الجديدة (كود البرنامج نفسه)
+// إذا سمح صاحب البرنامج لهذا الهاتف بـ«نسخة كاملة للتطبيق الجديد» يفتح التطبيق نفسه الشاشات الجديدة (مجلد new)،
+// بالربط نفسه وذاكرة التطبيق نفسها: لا رمز ولا تطبيق ثانٍ. زر «الشاشات السابقة» هناك يعود إلى هنا حتى يُغلق التطبيق.
+if (/[?&]old=1/.test(location.search)) { try { sessionStorage.setItem('vf-old', '1'); } catch (e) { /* لا شيء */ } history.replaceState(null, '', location.pathname); }
+function goNew(s) {
+  let old = false;
+  try { old = sessionStorage.getItem('vf-old') === '1'; } catch (e) { /* لا شيء */ }
+  if (!old && s && s.Show && s.Show.PhoneCopy === true) location.replace('new/');
+}
+
 // ------------------------------------------------------------------ الجلب
 async function loadSnap(bytes) {
   const s = await VC.openSnap(bytesOf(view.link.device), bytesOf(view.link.key), bytes);
@@ -114,6 +124,7 @@ async function loadSnap(bytes) {
   if (view.snap && Date.parse(s.CreatedAt) < Date.parse(view.snap.CreatedAt)) return view.snap;
   view.snap = s;
   await vput('snap', Array.from(bytes));
+  goNew(s);
   await takeDocs(s);
   await takeMine(s);
   const tabs = VC.sectionsOf(s);
